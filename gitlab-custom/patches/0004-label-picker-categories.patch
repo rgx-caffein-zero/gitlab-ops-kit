@@ -1,0 +1,127 @@
+diff --git a/app/assets/javascripts/work_items/components/shared/work_item_sidebar_dropdown_widget.vue b/app/assets/javascripts/work_items/components/shared/work_item_sidebar_dropdown_widget.vue
+index 7cd7a6857..b4147aaa7 100644
+--- a/app/assets/javascripts/work_items/components/shared/work_item_sidebar_dropdown_widget.vue
++++ b/app/assets/javascripts/work_items/components/shared/work_item_sidebar_dropdown_widget.vue
+@@ -19,6 +19,12 @@ export default {
+     SafeHtml,
+   },
+   props: {
++    // gitlab-custom（ops_ext）: 開いている間も親の値の変更を反映する（ラベルの排他制御用。既定はオフ）
++    syncWhileEditing: {
++      type: Boolean,
++      required: false,
++      default: false,
++    },
+     canUpdate: {
+       type: Boolean,
+       required: false,
+@@ -156,7 +162,8 @@ export default {
+   watch: {
+     itemValue: {
+       handler(newVal) {
+-        if (!this.isEditing) {
++        // gitlab-custom（ops_ext）: syncWhileEditing のときは、開いている間も親の値（排他制御の結果）に合わせる
++        if (!this.isEditing || this.syncWhileEditing) {
+           this.localSelectedItem = newVal;
+           this.isDirty = false;
+         }
+diff --git a/app/assets/javascripts/work_items/components/work_item_labels.vue b/app/assets/javascripts/work_items/components/work_item_labels.vue
+index ebf55141e..34f3517dd 100644
+--- a/app/assets/javascripts/work_items/components/work_item_labels.vue
++++ b/app/assets/javascripts/work_items/components/work_item_labels.vue
+@@ -9,6 +9,7 @@ import DropdownContentsCreateView from '~/sidebar/components/labels/labels_selec
+ import groupLabelsQuery from '~/sidebar/components/labels/labels_select_widget/graphql/group_labels.query.graphql';
+ import projectLabelsQuery from '~/sidebar/components/labels/labels_select_widget/graphql/project_labels.query.graphql';
+ import { isScopedLabel } from '~/lib/utils/common_utils';
++import { applyExclusive, categoryOf, categoryOrder, fetchOpsExtConfig } from '~/ops_ext/config';
+ import Tracking from '~/tracking';
+ import { ISSUABLE_CHANGE_LABEL } from '~/behaviors/shortcuts/keybindings';
+ import workItemByIidQuery from '../graphql/work_item_by_iid.query.graphql';
+@@ -70,6 +71,8 @@ export default {
+   data() {
+     return {
+       searchLabels: [],
++      // gitlab-custom（ops_ext）: ラベルの分類表示と排他制御の設定
++      opsConfig: { enabled: false },
+       searchTerm: '',
+       searchStarted: false,
+       selectedLabelsIds: [],
+@@ -130,7 +133,7 @@ export default {
+       const listboxLabels = this.fuzzyFilteredLabels.map((label) => formatLabelForListbox(label));
+ 
+       if (this.searchTerm || this.widgetLabelsIds.length === 0) {
+-        return listboxLabels;
++        return this.opsGroupByCategory(listboxLabels) || listboxLabels;
+       }
+ 
+       const selectedLabels = this.labelsToShowAtTopOfListbox.map((label) =>
+@@ -138,12 +141,18 @@ export default {
+       );
+       const selectedValues = selectedLabels.map(({ value }) => value);
+ 
++      const unselected = listboxLabels.filter(({ value }) => !selectedValues.includes(value));
++      const opsGroups = this.opsGroupByCategory(unselected);
++      if (opsGroups) {
++        return [{ text: __('Selected'), options: selectedLabels }, ...opsGroups];
++      }
++
+       return [
+         { text: __('Selected'), options: selectedLabels },
+         {
+           text: __('All'),
+           textSrOnly: true,
+-          options: listboxLabels.filter(({ value }) => !selectedValues.includes(value)),
++          options: unselected,
+         },
+       ];
+     },
+@@ -234,7 +243,25 @@ export default {
+       },
+     },
+   },
++  async created() {
++    this.opsConfig = await fetchOpsExtConfig();
++  },
+   methods: {
++    // gitlab-custom（ops_ext）: 一覧を「状態・種別・優先度・その他」の見出しで区切る（無効なら null）
++    opsGroupByCategory(options) {
++      if (!this.opsConfig.enabled) return null;
++      return categoryOrder(this.opsConfig)
++        .map((name) => ({
++          text: name,
++          options: options.filter((o) => categoryOf(o.text, this.opsConfig) === name),
++        }))
++        .filter((group) => group.options.length > 0);
++    },
++    // gitlab-custom（ops_ext）: 同じ分類のラベルは 1 つだけにする（新しく選んだほうを残す）
++    opsExclusive(nextIds, prevIds) {
++      const titleOf = (id) => this.labelsCache.find((label) => label.id === id)?.title;
++      return applyExclusive({ nextIds, prevIds, titleOf, config: this.opsConfig });
++    },
+     onDropdownShown() {
+       this.searchTerm = '';
+       this.searchStarted = true;
+@@ -246,10 +273,12 @@ export default {
+       this.updateLabels({ removeLabelIds: [id] });
+     },
+     setLabels(labels) {
+-      this.selectedLabelsIds = labels;
++      this.selectedLabelsIds = this.opsExclusive(labels, this.selectedLabelsIds);
+     },
+-    async submitLabels(labels) {
+-      this.setLabels(labels);
++    async submitLabels(rawLabels) {
++      // 保存する前にも、保存済みのラベルを基準に排他制御をかけ直す
++      const labels = this.opsExclusive(rawLabels, this.widgetLabelsIds);
++      this.selectedLabelsIds = labels;
+       let removeLabelIds = difference(this.widgetLabelsIds, labels);
+       let addLabelIds = difference(labels, this.widgetLabelsIds);
+ 
+@@ -341,6 +370,7 @@ export default {
+     :loading="isLoadingLabels"
+     :list-items="listboxItems"
+     :item-value="selectedLabelsIds"
++    :sync-while-editing="opsConfig.enabled"
+     :update-in-progress="updateInProgress"
+     :toggle-dropdown-text="dropdownText"
+     :header-text="__('Select labels')"

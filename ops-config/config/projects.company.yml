@@ -1,0 +1,24 @@
+# グループとリポジトリの定義（社用環境用の雛形）
+#
+# 使い方: ops.env に PROJECTS_FILE=projects.company.yml を書く（または環境変数で指定）
+#
+# 社用環境では、リポジトリはすでにある前提で create_if_missing: false にしている。
+# apply.py はリポジトリを作らず、ボード・ラベル・テンプレートの設定だけを行う。
+# パスは実際のものに書き換えること（グループのパスは GROUP_PATH でも上書きできる）。
+
+group:
+  path: <社内のグループのパス>     # 例: dev/services 。既存のグループを指定する
+  visibility: private
+
+projects:
+  - path: ai-ocr
+    profile: service
+    create_if_missing: false
+
+  - path: avs
+    profile: service
+    create_if_missing: false
+
+  - path: <社内の共通リポジトリ名>
+    profile: common
+    create_if_missing: false

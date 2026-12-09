@@ -1,0 +1,6 @@
+# Runner の動作確認用。テスト用プロジェクトのルートにこのファイルをコミットする
+hello:
+  script:
+    - echo "hello from local runner"
+    # ジョブ内から GitLab の API に届くかの確認（localhost ではなくサービス名 gitlab を使う）
+    - wget -qO- http://gitlab:8929/api/v4/version || true

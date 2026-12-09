@@ -1,0 +1,176 @@
+diff --git a/app/assets/javascripts/super_sidebar/components/menu_section.vue b/app/assets/javascripts/super_sidebar/components/menu_section.vue
+index c28b063f7..0d879e467 100644
+--- a/app/assets/javascripts/super_sidebar/components/menu_section.vue
++++ b/app/assets/javascripts/super_sidebar/components/menu_section.vue
+@@ -96,6 +96,13 @@ export default {
+     // Collapses the section even when it holds the active page. The header
+     // then shows the active indicator instead. Changing it only affects an
+     // active section; other sections keep their state.
++    // gitlab-custom（ops_ext）: GitLab 14 系の動き。見出しはそのページへのリンクになり、
++    // 今いるページを含む見出しだけが開く（開閉のボタンにはならない）
++    opsClassic: {
++      type: Boolean,
++      required: false,
++      default: false,
++    },
+     collapseActive: {
+       type: Boolean,
+       required: false,
+@@ -105,9 +112,11 @@ export default {
+   emits: ['collapse-toggle', 'nav-link-click', 'pin-add', 'pin-remove'],
+   data() {
+     return {
+-      isExpanded: Boolean(
+-        this.headerless || this.expanded || (this.item.is_active && !this.collapseActive),
+-      ),
++      isExpanded: this.opsClassic
++        ? Boolean(this.item.is_active)
++        : Boolean(
++            this.headerless || this.expanded || (this.item.is_active && !this.collapseActive),
++          ),
+       isMouseOverSection: false,
+       isMouseOverFlyout: false,
+       keepFlyoutClosed: false,
+@@ -118,6 +127,7 @@ export default {
+       return this.item.items.filter((item) => !isNavItemHidden(item));
+     },
+     buttonProps() {
++      if (this.opsClassic) return { 'data-qa-menu-item': this.item.title };
+       return {
+         'aria-controls': this.itemId,
+         'aria-expanded': String(this.isExpanded),
+@@ -131,6 +141,7 @@ export default {
+       };
+     },
+     isActive() {
++      if (this.opsClassic) return Boolean(this.item.is_active);
+       return (!this.isExpanded || this.isIconOnly) && this.item.is_active;
+     },
+     itemId() {
+@@ -199,7 +210,7 @@ export default {
+       }
+     },
+     collapseActive(newCollapseActive) {
+-      if (this.headerless || this.disclosure || !this.item.is_active) return;
++      if (this.opsClassic || this.headerless || this.disclosure || !this.item.is_active) return;
+ 
+       this.isExpanded = !newCollapseActive;
+     },
+@@ -212,6 +223,8 @@ export default {
+       this.isExpanded = visible;
+     },
+     handleClick() {
++      // 14 系の動き: 見出しはリンクなので、開閉はせずにそのままページを移動する
++      if (this.opsClassic) return;
+       if (this.isIconOnly) {
+         this.isMouseOverSection = !this.isMouseOverSection; // Allows touch devices to open the flyout menus by touch
+         return;
+@@ -289,9 +302,10 @@ export default {
+       :aria-label="item.title"
+       :icon="item.icon"
+       :is-icon-only="isIconOnly"
++      :href="opsClassic ? item.link : null"
+       :expanded="isExpanded"
+       :selected="isActive"
+-      is-parent
++      :is-parent="!opsClassic"
+       v-bind="buttonProps"
+       @click="handleClick"
+       @escape="handleClickOutside"
+diff --git a/app/assets/javascripts/super_sidebar/components/sidebar_menu.vue b/app/assets/javascripts/super_sidebar/components/sidebar_menu.vue
+index ff4534736..9fc72b9d0 100644
+--- a/app/assets/javascripts/super_sidebar/components/sidebar_menu.vue
++++ b/app/assets/javascripts/super_sidebar/components/sidebar_menu.vue
+@@ -123,6 +123,12 @@ export default {
+       required: false,
+       default: false,
+     },
++    // gitlab-custom（ops_ext）: 左メニューを GitLab 14 系の並びと動きにする（サーバーの設定で決まる）
++    opsClassicNav: {
++      type: Boolean,
++      required: false,
++      default: false,
++    },
+     showTailoredNavigationOnboarding: {
+       type: Boolean,
+       required: false,
+@@ -300,7 +306,7 @@ export default {
+       return PANELS_WITH_PINS.includes(this.panelType);
+     },
+     supportsPins() {
+-      return this.isLoggedIn && this.isPinnablePanel;
++      return this.isLoggedIn && this.isPinnablePanel && !this.opsClassicNav;
+     },
+     hasStaticItems() {
+       return this.staticItems.length > 0;
+@@ -312,7 +318,7 @@ export default {
+       );
+     },
+     showFeatureLibrary() {
+-      return this.isPinnablePanel && this.panelType !== 'organization';
++      return this.isPinnablePanel && this.panelType !== 'organization' && !this.opsClassicNav;
+     },
+     // True when the flag hides unpinned items but the user opted back into the
+     // full category list. Drives section rendering only; the pinned area keeps
+@@ -322,6 +328,14 @@ export default {
+     },
+     // Compact mode only (Full keeps one flat pinned list). Without any auto
+     // group, the plain flat pinned section renders the same thing.
++    // 14 系の並び: 一番上のプロジェクト名（グループ名）のリンク
++    opsClassicStaticItems() {
++      return this.items.filter((item) => !Array.isArray(item.items));
++    },
++    // 14 系の並び: 見出し（中身のあるものは開閉する見出し、中身のないものはただのリンク）
++    opsClassicMenus() {
++      return this.items.filter((item) => Array.isArray(item.items));
++    },
+     showGroupedPins() {
+       return !this.showUnpinnedItems && !this.showOldCategories && this.autoGroupedPins.length > 0;
+     },
+@@ -655,7 +669,34 @@ export default {
+ </script>
+ 
+ <template>
++  <div v-if="opsClassicNav" class="gl-relative gl-px-3 gl-py-2" data-testid="ops-classic-nav">
++    <ul class="gl-m-0 gl-mb-3 gl-list-none gl-p-0" data-testid="static-items-section">
++      <nav-item
++        v-for="item in opsClassicStaticItems"
++        :key="item.id"
++        :item="item"
++        is-static
++        :async-count="asyncCount"
++        class="gl-font-bold"
++      />
++    </ul>
++    <ul class="gl-mb-0 gl-list-none gl-p-0" data-testid="non-static-items-section">
++      <template v-for="item in opsClassicMenus">
++        <menu-section
++          v-if="item.items.length"
++          :key="item.id"
++          :item="item"
++          :has-flyout="showFlyoutMenus"
++          :async-count="asyncCount"
++          ops-classic
++          tag="li"
++        />
++        <nav-item v-else :key="item.id" :item="item" :async-count="asyncCount" />
++      </template>
++    </ul>
++  </div>
+   <div
++    v-else
+     class="gl-relative gl-px-3 gl-py-2"
+     :class="{
+       'gl-flex gl-h-full gl-flex-col': !showUnpinnedItems && !showFullNav,
+diff --git a/app/assets/javascripts/super_sidebar/components/super_sidebar.vue b/app/assets/javascripts/super_sidebar/components/super_sidebar.vue
+index 229c08051..3096eabf1 100644
+--- a/app/assets/javascripts/super_sidebar/components/super_sidebar.vue
++++ b/app/assets/javascripts/super_sidebar/components/super_sidebar.vue
+@@ -325,6 +325,7 @@ export default {
+             :pinned-item-ids="sidebarData.pinned_items"
+             :show-feature-library-shimmer="sidebarData.show_feature_library_shimmer"
+             :show-old-categories="showOldCategories"
++            :ops-classic-nav="Boolean(sidebarData.ops_classic_nav)"
+             :settings-in-header="showHeaderSettingsDisclosure"
+             :show-tailored-navigation-onboarding="sidebarData.show_tailored_navigation_onboarding"
+             :nav-mode="navMode"

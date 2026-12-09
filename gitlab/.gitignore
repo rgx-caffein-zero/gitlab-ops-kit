@@ -1,0 +1,7 @@
+# GitLab・Runner のデータ（トークンや秘密鍵を含む）
+gitlab/
+runner/config/
+snapshots/
+
+# API トークンなどの秘密情報
+ops.env

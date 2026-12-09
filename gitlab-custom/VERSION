@@ -1,0 +1,5 @@
+# 元にする GitLab の公式イメージのタグ（gitlab/gitlab-ce:<この値>）
+GITLAB_VERSION=19.6.2-ce.0
+
+# 改造の版数。改造の中身を変えたら 1 つ上げる（GitLab のバージョンを上げたら 1 に戻す）
+OPS_REVISION=4

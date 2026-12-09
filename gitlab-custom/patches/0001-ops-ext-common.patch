@@ -1,0 +1,170 @@
+diff --git a/app/assets/javascripts/ops_ext/config.js b/app/assets/javascripts/ops_ext/config.js
+new file mode 100644
+index 000000000..0c5069f07
+--- /dev/null
++++ b/app/assets/javascripts/ops_ext/config.js
+@@ -0,0 +1,146 @@
++// gitlab-custom（ops_ext）: 改造した画面が共通で使う設定と処理
++//
++// 設定はサーバー側の /-/ops_ext/config.json から 1 回だけ読む（/etc/gitlab/ops_ext.yml の内容）。
++// 読めない・無効のときは { enabled: false } になり、改造した画面は GitLab 本来の動きに戻る。
++import { buildApiUrl } from '~/api/api_utils';
++import axios from '~/lib/utils/axios_utils';
++import { joinPaths } from '~/lib/utils/url_utility';
++import { getConfigPromise, setConfigPromise } from './config_cache';
++
++export const CATEGORY_OTHER = 'その他';
++
++export function fetchOpsExtConfig() {
++  if (!getConfigPromise()) {
++    // eslint-disable-next-line @gitlab/no-hardcoded-urls -- gitlab-custom の独自 API（overlay の routes.rb で定義）
++    const url = joinPaths(window.gon?.relative_url_root || '', '/-/ops_ext/config.json');
++    setConfigPromise(
++      axios
++        .get(url)
++        .then(({ data }) => (data && data.enabled ? data : { enabled: false }))
++        .catch(() => ({ enabled: false })),
++    );
++  }
++  return getConfigPromise();
++}
++
++// テスト用
++export function resetOpsExtConfigCache() {
++  setConfigPromise(null);
++}
++
++function groupIncludes(group, title) {
++  if (!title) return false;
++  if ((group.labels || []).includes(title)) return true;
++  return Boolean(group.prefix) && title.startsWith(group.prefix);
++}
++
++// ラベル名が属する排他の分類（なければ null）
++export function exclusiveGroupOf(title, config) {
++  return (config?.exclusive_label_groups || []).find((g) => groupIncludes(g, title)) || null;
++}
++
++// ラベル選択欄の見出しに使う分類名
++export function categoryOf(title, config) {
++  return exclusiveGroupOf(title, config)?.name || CATEGORY_OTHER;
++}
++
++// 見出しの順番（設定の分類の順、最後に「その他」）
++export function categoryOrder(config) {
++  return [...(config?.exclusive_label_groups || []).map((g) => g.name), CATEGORY_OTHER];
++}
++
++// 排他制御（サーバー側の OpsExt::ExclusiveLabels と同じ考え方）
++// nextIds: 選択後の ID、prevIds: 選択前の ID、titleOf: ID → ラベル名
++// 新しく選んだラベルと同じ分類の、前から選ばれていたラベルを外す
++export function applyExclusive({ nextIds, prevIds, titleOf, config }) {
++  if (!config?.enabled) return nextIds;
++  const added = nextIds.filter((id) => !prevIds.includes(id));
++  if (!added.length) return nextIds;
++
++  let result = [...nextIds];
++  (config.exclusive_label_groups || []).forEach((group) => {
++    const inGroup = result.filter((id) => groupIncludes(group, titleOf(id)));
++    if (inGroup.length <= 1) return;
++    const addedInGroup = inGroup.filter((id) => added.includes(id));
++    if (!addedInGroup.length) return;
++    const keep = addedInGroup[addedInGroup.length - 1];
++    result = result.filter((id) => !inGroup.includes(id) || id === keep);
++  });
++  return result;
++}
++
++// テンプレートからクイックアクションの行（行頭の /label など）を取り除く。コードブロックの中は残す
++export function stripQuickActions(text) {
++  let inCode = false;
++  const lines = String(text || '')
++    .split('\n')
++    .filter((line) => {
++      if (line.trimStart().startsWith('```')) inCode = !inCode;
++      return inCode || !/^\/[a-z_]+(\s|$)/.test(line);
++    });
++  return `${lines.join('\n').trimEnd()}\n`;
++}
++
++// ボード名と列のラベルから、起票時の補完ルールを探す（ボード名が一致するものを優先）
++export function completionRuleFor({ boardName, listLabel }, config) {
++  const rules = config?.issue_completion || [];
++  const byBoard = rules.find((r) => (r.boards || []).includes(boardName));
++  if (byBoard) return byBoard;
++  return rules.find((r) => (r.status_labels || []).includes(listLabel)) || null;
++}
++
++// ラベルの REST API の結果から GraphQL の ID を作る
++export function labelGid(label) {
++  return label.is_project_label
++    ? `gid://gitlab/ProjectLabel/${label.id}`
++    : `gid://gitlab/GroupLabel/${label.id}`;
++}
++
++// プロジェクトで使えるラベル（上位グループのラベルを含む）を名前で探す
++export async function findLabels(projectPath, titles) {
++  const wanted = titles.filter(Boolean);
++  if (!wanted.length) return [];
++  const url = buildApiUrl('/api/:version/projects/:id/labels').replace(
++    ':id',
++    encodeURIComponent(projectPath),
++  );
++  const found = [];
++  await Promise.all(
++    wanted.map(async (title) => {
++      const { data } = await axios.get(url, {
++        params: { include_ancestor_groups: true, search: title, per_page: 100 },
++      });
++      const exact = (data || []).find((l) => l.name === title);
++      if (exact) found.push(exact);
++    }),
++  );
++  return found;
++}
++
++// リポジトリのイシューテンプレートの本文（クイックアクションの行は除く）。なければ空文字
++export async function fetchIssueTemplate(projectPath, name) {
++  if (!projectPath || !name) return '';
++  const url = buildApiUrl('/api/:version/projects/:id/templates/issues/:name')
++    .replace(':id', encodeURIComponent(projectPath))
++    .replace(':name', encodeURIComponent(name));
++  try {
++    const { data } = await axios.get(url);
++    return stripQuickActions(data?.content || '');
++  } catch (e) {
++    return '';
++  }
++}
++
++// ボードの絞り込みの保存先 API のグループ（プロジェクトのボードなら、その上のグループ）
++export function boardFilterGroupPath({ boardType, fullPath }) {
++  if (boardType === 'group') return fullPath;
++  const idx = fullPath.lastIndexOf('/');
++  return idx > 0 ? fullPath.slice(0, idx) : null;
++}
++
++export function boardFiltersUrl(groupPath, id) {
++  // eslint-disable-next-line @gitlab/no-hardcoded-urls -- gitlab-custom の独自 API（overlay の routes.rb で定義）
++  const parts = [window.gon?.relative_url_root || '', '/groups', groupPath, '-/ops_board_filters'];
++  if (id) parts.push(encodeURIComponent(id));
++  return joinPaths(...parts);
++}
+diff --git a/app/assets/javascripts/ops_ext/config_cache.js b/app/assets/javascripts/ops_ext/config_cache.js
+new file mode 100644
+index 000000000..7434a424f
+--- /dev/null
++++ b/app/assets/javascripts/ops_ext/config_cache.js
+@@ -0,0 +1,12 @@
++// gitlab-custom（ops_ext）: 設定の読み込み結果を 1 ページで 1 つだけ持つ。
++// Vue 2 と Vue 3 の両方から読まれても同じ値を共有できるよう、何も import しない
++// （doc/development/fe_guide/vue3_migration.md の Module-scope singletons）。
++let configPromise = null;
++
++export function getConfigPromise() {
++  return configPromise;
++}
++
++export function setConfigPromise(promise) {
++  configPromise = promise;
++}

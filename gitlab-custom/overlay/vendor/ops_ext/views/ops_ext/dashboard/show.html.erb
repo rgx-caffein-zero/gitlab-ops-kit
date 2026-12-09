@@ -1,0 +1,14 @@
+<%# 集計画面の枠。値は OpsExt::DashboardController#show で決める（中身は public/ops-dashboard/dashboard.js が描く） %>
+<% page_title @ops_dashboard_title %>
+<% add_to_breadcrumbs @ops_dashboard_title, request.path %>
+<link rel="stylesheet" href="<%= @ops_asset_base %>/dashboard.css?v=<%= @ops_asset_version %>">
+
+<div id="ops-dashboard" class="ops-dashboard"
+     data-config="<%= @ops_dashboard_config.to_json %>">
+  <h1 class="ops-title"><%= @ops_dashboard_title %></h1>
+  <p class="ops-muted">読み込んでいます…</p>
+  <noscript>この画面を表示するには JavaScript を有効にしてください。</noscript>
+</div>
+
+<script src="<%= @ops_asset_base %>/aggregate.js?v=<%= @ops_asset_version %>" nonce="<%= content_security_policy_nonce %>"></script>
+<script src="<%= @ops_asset_base %>/dashboard.js?v=<%= @ops_asset_version %>" nonce="<%= content_security_policy_nonce %>"></script>

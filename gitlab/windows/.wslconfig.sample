@@ -1,0 +1,8 @@
+# Windows の %UserProfile%\.wslconfig に置く（既存ファイルがあれば [wsl2] 部分を追記・調整）
+# 反映には PowerShell で `wsl --shutdown` を実行してから Ubuntu を開き直す
+# PC のメモリが 8GB の場合は memory=5GB 程度に下げる
+
+[wsl2]
+memory=8GB
+processors=4
+swap=4GB

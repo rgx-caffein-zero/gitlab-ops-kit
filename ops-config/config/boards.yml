@@ -1,0 +1,90 @@
+# ボードの定義（profile ごと。同じ profile のリポジトリには同じボードを配る）
+#
+# lists       : 左から順に並べる列（状態ラベル）
+# completion  : 改造版 GitLab（gitlab-custom）用。このボードの列のラベルで作られたイシューに、作成時に行う補完
+#                 add_labels   = 付けるラベル（同じ分類のラベルが既にあれば付けない）
+#                 template     = 説明が空のときに入れるテンプレート（.gitlab/issue_templates/<名前>.md）
+#                 confidential = true なら機密にする
+#                 type_choices = ボードの「＋」の入力欄に出す種別の選択肢と、選んだときに入れるテンプレート
+#                                （開発・作業ボードのように種別が1つに決まらないボード用。サーバー側の自動補完はしない）
+#               scripts/gen_ops_ext.py で gitlab-custom の設定ファイル（ops_ext.yml）を生成する
+# hide_open   : 「オープン」列を隠す（ボード単位の設定。そのボードを見る全員に反映される）
+# hide_closed : 「クローズ」列を隠す
+#
+# ボードごとに専用の状態ラベルを列にしているので、イシューは列のラベルが付いたボードにだけ表示される。
+# 同じリポジトリの中で、2つのボードに同じ状態ラベルを使わないこと（両方のボードに表示されてしまう）。
+
+profiles:
+  # システム・案件ごとのリポジトリ（ai-ocr、avs など）
+  service:
+    - name: アラート対応
+      lists: ["アラート受付", "アラート対応中", "経過観察", "恒久対策待ち"]
+      hide_open: true
+      hide_closed: true
+      completion: { add_labels: ["種別:アラート"], template: Alert }
+
+    - name: 問い合わせ
+      lists: ["問い合わせ受付", "問い合わせ対応中", "顧客回答待ち", "開発対応待ち", "回答済み"]
+      hide_open: true
+      hide_closed: true
+      completion: { add_labels: ["種別:問い合わせ"], template: Inquiry, confidential: true }
+
+    - name: 開発・作業
+      lists: ["開発受付", "着手可能", "開発中", "レビュー中", "レビューバック中", "リリース待ち", "完了"]
+      hide_open: true
+      hide_closed: true
+      completion:
+        type_choices:
+          - { label: "種別:不具合", template: Bug }
+          - { label: "種別:機能追加", template: Feature }
+          - { label: "種別:保守作業", template: Chore }
+          - { label: "種別:定常作業", template: Routine }
+
+  # 案件横断の共通リポジトリ
+  common:
+    - name: 共通作業
+      lists: ["開発受付", "着手可能", "開発中", "レビュー中", "レビューバック中", "リリース待ち", "完了"]
+      hide_open: true
+      hide_closed: true
+      completion:
+        type_choices:
+          - { label: "種別:保守作業", template: Chore }
+          - { label: "種別:機能追加", template: Feature }
+          - { label: "種別:定常作業", template: Routine }
+
+    - name: アラート対応（共通基盤）
+      lists: ["アラート受付", "アラート対応中", "経過観察", "恒久対策待ち"]
+      hide_open: true
+      hide_closed: true
+      completion: { add_labels: ["種別:アラート"], template: Alert }
+
+# グループのボード（Free 版は 1 枚だけ）。朝会で全リポジトリの優先案件を横断して見る
+# Free 版では API からグループのボードを新規作成できないため、
+# 一度グループの「計画 > イシューボード」を画面で開いて自動作成させてから適用する。
+group_board:
+  lists: ["優先度:緊急", "優先度:高"]
+  hide_open: true
+  hide_closed: true
+
+# scripts/check.py・report.py の対象外にするイシュー（タイトルの先頭で判定）
+check_exclude_title_prefixes:
+  - "週次アラートログ"
+
+# scripts/report.py の設定
+report:
+  # このボードの列（状態ラベル）が付いたイシューを「開発」として数える
+  development_board: "開発・作業"
+  # 週次アラートログのイシュー（タイトルの先頭で判定）。コメント 1 件を「個別起票しなかったアラート 1 件」と数える
+  weekly_alert_log_prefix: "週次アラートログ"
+  # 集計の月の区切りに使うタイムゾーン
+  timezone: "Asia/Tokyo"
+  # 内訳を出す種別と、再発を表すラベル（集計画面・report.py 共通）
+  alert_type: "種別:アラート"
+  inquiry_type: "種別:問い合わせ"
+  recurrence_label: "再発"
+
+# gitlab-custom の画面の設定（scripts/gen_ops_ext.py が ops_ext.yml に書き出す）
+gitlab_ui:
+  # true: 左メニューを GitLab 14 系の並び（プロジェクト情報、リポジトリ、イシュー、…、設定）にする
+  # false: GitLab 19 系の標準の左メニュー（管理、計画、コード、…）に戻す
+  classic_navigation: true

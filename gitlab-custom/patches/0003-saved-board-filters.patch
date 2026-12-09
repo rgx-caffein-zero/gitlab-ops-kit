@@ -1,0 +1,290 @@
+diff --git a/app/assets/javascripts/boards/components/board_top_bar.vue b/app/assets/javascripts/boards/components/board_top_bar.vue
+index 1cea323b9..e20fb70b5 100644
+--- a/app/assets/javascripts/boards/components/board_top_bar.vue
++++ b/app/assets/javascripts/boards/components/board_top_bar.vue
+@@ -4,6 +4,7 @@ import { s__ } from '~/locale';
+ import BoardsSelector from 'ee_else_ce/boards/components/boards_selector.vue';
+ import IssueBoardFilteredSearch from 'ee_else_ce/boards/components/issue_board_filtered_search.vue';
+ import { getBoardQuery } from 'ee_else_ce/boards/boards_util';
++import OpsSavedBoardFilters from '~/ops_ext/saved_board_filters.vue';
+ import { setError } from '../graphql/cache_updates';
+ import ConfigToggle from './config_toggle.vue';
+ import ToggleFocus from './toggle_focus.vue';
+@@ -14,6 +15,7 @@ export default {
+   components: {
+     BoardOptions,
+     BoardsSelector,
++    OpsSavedBoardFilters,
+     IssueBoardFilteredSearch,
+     ConfigToggle,
+     ToggleFocus,
+@@ -126,6 +128,7 @@ export default {
+           @set-filters="$emit('set-filters', $event)"
+           @submit-filters="$emit('submit-filters', $event)"
+         />
++        <ops-saved-board-filters v-if="isIssueBoard" :board-id="boardId" />
+         <epic-board-filtered-search
+           v-else
+           :board="board"
+diff --git a/app/assets/javascripts/ops_ext/saved_board_filters.vue b/app/assets/javascripts/ops_ext/saved_board_filters.vue
+new file mode 100644
+index 000000000..340c1d08e
+--- /dev/null
++++ b/app/assets/javascripts/ops_ext/saved_board_filters.vue
+@@ -0,0 +1,256 @@
++<script>
++// gitlab-custom（ops_ext）: ボードの絞り込みの保存（自分用・チーム共有）
++// 保存先はサーバー側の /groups/<グループ>/-/ops_board_filters。
++// 絞り込みはボードの URL のクエリ文字列として保存し、適用はその URL を開き直す。
++import {
++  GlButton,
++  GlDisclosureDropdown,
++  GlFormGroup,
++  GlFormInput,
++  GlFormRadioGroup,
++  GlModal,
++} from '@gitlab/ui';
++import { createAlert } from '~/alert';
++import { getIdFromGraphQLId } from '~/graphql_shared/utils';
++import axios from '~/lib/utils/axios_utils';
++import { visitUrl } from '~/lib/utils/url_utility';
++import { __, s__ } from '~/locale';
++import { boardFilterGroupPath, boardFiltersUrl, fetchOpsExtConfig } from './config';
++
++export default {
++  name: 'OpsSavedBoardFilters',
++  components: {
++    GlButton,
++    GlDisclosureDropdown,
++    GlFormGroup,
++    GlFormInput,
++    GlFormRadioGroup,
++    GlModal,
++  },
++  inject: {
++    fullPath: { default: '' },
++    boardType: { default: '' },
++    isSignedIn: { default: false },
++  },
++  props: {
++    boardId: {
++      type: String,
++      required: true,
++    },
++  },
++  data() {
++    return {
++      available: false,
++      filters: [],
++      name: '',
++      visibility: 'private',
++      saving: false,
++    };
++  },
++  computed: {
++    groupPath() {
++      return boardFilterGroupPath({ boardType: this.boardType, fullPath: this.fullPath });
++    },
++    boardKey() {
++      // eslint-disable-next-line @gitlab/no-hardcoded-urls -- 保存先でボードを区別するためのキー（画面遷移には使わない）
++      return `${this.fullPath}/-/boards/${getIdFromGraphQLId(this.boardId)}`;
++    },
++    currentUserId() {
++      return window.gon?.current_user_id;
++    },
++    sharedFilters() {
++      return this.filters.filter((f) => f.visibility === 'shared');
++    },
++    privateFilters() {
++      return this.filters.filter((f) => f.visibility !== 'shared');
++    },
++    dropdownItems() {
++      const toItems = (list) =>
++        list.map((f) => ({
++          text: f.name,
++          action: () => this.apply(f),
++          extraAttrs: { title: f.query },
++        }));
++      const groups = [];
++      if (this.sharedFilters.length) {
++        groups.push({ name: s__('OpsExt|共有'), items: toItems(this.sharedFilters) });
++      }
++      if (this.privateFilters.length) {
++        groups.push({ name: s__('OpsExt|自分用'), items: toItems(this.privateFilters) });
++      }
++      if (!groups.length) {
++        groups.push({
++          name: s__('OpsExt|保存した絞り込み'),
++          items: [{ text: s__('OpsExt|まだありません'), extraAttrs: { disabled: true } }],
++        });
++      }
++      groups.push({
++        name: s__('OpsExt|操作'),
++        bordered: true,
++        items: [
++          { text: s__('OpsExt|今の絞り込みを保存…'), action: () => this.openSaveModal() },
++          { text: s__('OpsExt|保存した絞り込みを管理…'), action: () => this.openManageModal() },
++        ],
++      });
++      return groups;
++    },
++    visibilityOptions() {
++      return [
++        { value: 'private', text: s__('OpsExt|自分だけ') },
++        { value: 'shared', text: s__('OpsExt|共有（このグループのメンバー全員）') },
++      ];
++    },
++    saveDisabled() {
++      return !this.name.trim() || this.saving;
++    },
++    saveActionPrimary() {
++      return {
++        text: s__('OpsExt|保存'),
++        attributes: { variant: 'confirm', disabled: this.saveDisabled, loading: this.saving },
++      };
++    },
++    saveActionCancel() {
++      return { text: __('Cancel') };
++    },
++    manageActionCancel() {
++      return { text: __('Close') };
++    },
++  },
++  async mounted() {
++    if (!this.isSignedIn || !this.groupPath) return;
++    const config = await fetchOpsExtConfig();
++    if (!config.enabled || !config.board_filters_enabled) return;
++    try {
++      await this.load();
++      this.available = true;
++    } catch (e) {
++      // グループに属さないリポジトリなど、保存先が使えない場合は表示しない
++      this.available = false;
++    }
++  },
++  methods: {
++    async load() {
++      const { data } = await axios.get(boardFiltersUrl(this.groupPath), {
++        params: { board: this.boardKey },
++      });
++      this.filters = data?.filters || [];
++    },
++    apply(filter) {
++      const query = filter.query ? `?${filter.query}` : '';
++      visitUrl(`${window.location.pathname}${query}`);
++    },
++    openSaveModal() {
++      this.name = '';
++      this.visibility = 'private';
++      this.$refs.saveModal.show();
++    },
++    openManageModal() {
++      this.$refs.manageModal.show();
++    },
++    async save() {
++      this.saving = true;
++      try {
++        await axios.post(boardFiltersUrl(this.groupPath), {
++          name: this.name.trim(),
++          visibility: this.visibility,
++          board: this.boardKey,
++          query: window.location.search.replace(/^\?/, ''),
++        });
++        await this.load();
++        this.$refs.saveModal.hide();
++      } catch (e) {
++        createAlert({
++          message: e.response?.data?.message || s__('OpsExt|絞り込みを保存できませんでした。'),
++        });
++      } finally {
++        this.saving = false;
++      }
++    },
++    async remove(filter) {
++      try {
++        await axios.delete(boardFiltersUrl(this.groupPath, filter.id));
++        await this.load();
++      } catch (e) {
++        createAlert({
++          message: e.response?.data?.message || s__('OpsExt|削除できませんでした。'),
++        });
++      }
++    },
++    canDelete(filter) {
++      // 共有のものは、メンテナー以上なら他の人のものも消せる（最終的な判断はサーバー側）
++      return filter.owner_id === this.currentUserId || filter.visibility === 'shared';
++    },
++    onSaveSubmit(event) {
++      event.preventDefault();
++      if (!this.saveDisabled) this.save();
++    },
++  },
++};
++</script>
++
++<template>
++  <div v-if="available" class="gl-flex gl-items-center" data-testid="ops-saved-board-filters">
++    <gl-disclosure-dropdown
++      :items="dropdownItems"
++      :toggle-text="s__('OpsExt|保存した絞り込み')"
++      icon="bookmark"
++      placement="bottom-end"
++      fluid-width
++    />
++
++    <gl-modal
++      ref="saveModal"
++      modal-id="ops-save-board-filter"
++      :title="s__('OpsExt|今の絞り込みを保存')"
++      :action-primary="saveActionPrimary"
++      :action-cancel="saveActionCancel"
++      @primary="onSaveSubmit"
++    >
++      <form @submit="onSaveSubmit">
++        <gl-form-group :label="s__('OpsExt|名前')" label-for="ops-board-filter-name">
++          <gl-form-input
++            id="ops-board-filter-name"
++            v-model="name"
++            maxlength="100"
++            data-testid="ops-board-filter-name"
++          />
++        </gl-form-group>
++        <gl-form-group :label="s__('OpsExt|公開範囲')">
++          <gl-form-radio-group v-model="visibility" :options="visibilityOptions" />
++        </gl-form-group>
++      </form>
++    </gl-modal>
++
++    <gl-modal
++      ref="manageModal"
++      modal-id="ops-manage-board-filters"
++      :title="s__('OpsExt|保存した絞り込みを管理')"
++      :action-cancel="manageActionCancel"
++    >
++      <p v-if="!filters.length">{{ s__('OpsExt|保存した絞り込みはありません。') }}</p>
++      <ul v-else class="gl-m-0 gl-list-none gl-p-0">
++        <li
++          v-for="filter in filters"
++          :key="filter.id"
++          class="gl-border-b gl-flex gl-items-center gl-justify-between gl-gap-3 gl-py-3"
++        >
++          <div>
++            <div class="gl-font-bold">{{ filter.name }}</div>
++            <div class="gl-text-sm gl-text-subtle">
++              {{ filter.visibility === 'shared' ? s__('OpsExt|共有') : s__('OpsExt|自分用') }}
++              ・ {{ filter.owner_name }}
++            </div>
++          </div>
++          <gl-button
++            v-if="canDelete(filter)"
++            icon="remove"
++            category="tertiary"
++            :aria-label="s__('OpsExt|削除')"
++            data-testid="ops-board-filter-delete"
++            @click="remove(filter)"
++          />
++        </li>
++      </ul>
++    </gl-modal>
++  </div>
++</template>

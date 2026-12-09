@@ -1,0 +1,42 @@
+# グループとリポジトリの定義（検証環境用）
+#
+# 社用環境では config/projects.company.yml を使う（環境変数 PROJECTS_FILE で切り替え）。
+#
+# profile         : どの種類のボード・テンプレートを配るか（config/boards.yml と templates/<profile>/）
+#                     service = システム・案件ごとのリポジトリ（アラート・問い合わせ・開発）
+#                     common  = 案件横断の共通リポジトリ
+# create_if_missing: true  = なければ作成する（検証環境でダミーのリポジトリを作るとき）
+#                    false = 既存のリポジトリに設定だけ行う。見つからなければ警告して飛ばす
+
+group:
+  path: maintenance
+  name: maintenance
+  description: 本番サービスの保守・運用（検証環境）
+  visibility: private
+
+projects:
+  # システム・案件ごとのリポジトリ。システムが増えたら 1 行（1 ブロック）足すだけ
+  - path: ai-ocr
+    description: AI-OCR サービス（検証用ダミー）
+    profile: service
+    create_if_missing: true
+    milestones:
+      - { title: "Sprint 2026-12-A", start_date: "2026-12-07", due_date: "2026-12-18" }
+
+  - path: avs
+    description: 音声認識サービス（検証用ダミー）
+    profile: service
+    create_if_missing: true
+
+  # 案件横断の共通リポジトリ（社用環境では既存の共通リポジトリの名前にする）
+  - path: ops-lab
+    description: 案件横断の共通イシュー（共通基盤・監視・GitLab 運用・チームのルール）
+    profile: common
+    create_if_missing: true
+
+  # この ops-config を置くリポジトリ（手元から git push するため、空で作る）
+  - path: ops-config
+    description: 運用設定（ラベル・ボード・テンプレート）の定義と適用スクリプト
+    profile: none
+    create_if_missing: true
+    init_readme: false

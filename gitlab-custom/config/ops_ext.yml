@@ -1,0 +1,149 @@
+# gitlab-custom（改造版 GitLab）の設定ファイル
+# ops-config の scripts/gen_ops_ext.py で生成。直接編集せず、ops-config の定義を変えて生成し直すこと。
+# 置き場所: /etc/gitlab/ops_ext.yml（更新すると自動で読み込まれる。GitLab の再起動は不要）
+# enabled: false にすると、すべての拡張が止まる
+enabled: true
+exclusive_label_groups:
+- name: 状態
+  labels:
+  - アラート受付
+  - アラート対応中
+  - 経過観察
+  - 恒久対策待ち
+  - 問い合わせ受付
+  - 問い合わせ対応中
+  - 顧客回答待ち
+  - 開発対応待ち
+  - 回答済み
+  - 開発受付
+  - 着手可能
+  - 開発中
+  - レビュー中
+  - レビューバック中
+  - リリース待ち
+  - 完了
+- name: 種別
+  prefix: '種別:'
+- name: 優先度
+  prefix: '優先度:'
+issue_completion:
+- status_labels:
+  - アラート受付
+  - アラート対応中
+  - 経過観察
+  - 恒久対策待ち
+  add_labels:
+  - 種別:アラート
+  template: Alert
+  confidential: false
+  type_choices: []
+  boards:
+  - アラート対応
+  - アラート対応（共通基盤）
+- status_labels:
+  - 問い合わせ受付
+  - 問い合わせ対応中
+  - 顧客回答待ち
+  - 開発対応待ち
+  - 回答済み
+  add_labels:
+  - 種別:問い合わせ
+  template: Inquiry
+  confidential: true
+  type_choices: []
+  boards:
+  - 問い合わせ
+- status_labels:
+  - 開発受付
+  - 着手可能
+  - 開発中
+  - レビュー中
+  - レビューバック中
+  - リリース待ち
+  - 完了
+  add_labels: []
+  template: null
+  confidential: false
+  type_choices:
+  - label: 種別:不具合
+    template: Bug
+  - label: 種別:機能追加
+    template: Feature
+  - label: 種別:保守作業
+    template: Chore
+  - label: 種別:定常作業
+    template: Routine
+  boards:
+  - 開発・作業
+- status_labels:
+  - 開発受付
+  - 着手可能
+  - 開発中
+  - レビュー中
+  - レビューバック中
+  - リリース待ち
+  - 完了
+  add_labels: []
+  template: null
+  confidential: false
+  type_choices:
+  - label: 種別:保守作業
+    template: Chore
+  - label: 種別:機能追加
+    template: Feature
+  - label: 種別:定常作業
+    template: Routine
+  boards:
+  - 共通作業
+dashboard:
+  enabled: true
+  menu_title: 集計
+  icon: chart
+  timezone: Asia/Tokyo
+  type_prefix: '種別:'
+  priority_prefix: '優先度:'
+  type_labels:
+  - 種別:アラート
+  - 種別:問い合わせ
+  - 種別:定常作業
+  - 種別:不具合
+  - 種別:機能追加
+  - 種別:保守作業
+  priority_labels:
+  - 優先度:緊急
+  - 優先度:高
+  - 優先度:中
+  - 優先度:低
+  status_labels:
+  - アラート受付
+  - アラート対応中
+  - 経過観察
+  - 恒久対策待ち
+  - 問い合わせ受付
+  - 問い合わせ対応中
+  - 顧客回答待ち
+  - 開発対応待ち
+  - 回答済み
+  - 開発受付
+  - 着手可能
+  - 開発中
+  - レビュー中
+  - レビューバック中
+  - リリース待ち
+  - 完了
+  development_status_labels:
+  - 開発受付
+  - 着手可能
+  - 開発中
+  - レビュー中
+  - レビューバック中
+  - リリース待ち
+  - 完了
+  alert_type: 種別:アラート
+  inquiry_type: 種別:問い合わせ
+  recurrence_label: 再発
+  exclude_title_prefixes:
+  - 週次アラートログ
+  weekly_alert_log_prefix: 週次アラートログ
+classic_navigation:
+  enabled: true

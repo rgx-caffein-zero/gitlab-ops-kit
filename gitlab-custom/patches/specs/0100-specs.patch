@@ -1,0 +1,938 @@
+diff --git a/spec/frontend/boards/components/board_new_issue_spec.js b/spec/frontend/boards/components/board_new_issue_spec.js
+index 90251223f..3c09272fc 100644
+--- a/spec/frontend/boards/components/board_new_issue_spec.js
++++ b/spec/frontend/boards/components/board_new_issue_spec.js
+@@ -8,6 +8,9 @@ import ProjectSelect from '~/boards/components/project_select.vue';
+ import groupBoardQuery from '~/boards/graphql/group_board.query.graphql';
+ import projectBoardQuery from '~/boards/graphql/project_board.query.graphql';
+ import { NAMESPACE_GROUP, NAMESPACE_PROJECT } from '~/issues/constants';
++import waitForPromises from 'helpers/wait_for_promises';
++import OpsBoardNewIssueFields from '~/ops_ext/board_new_issue_fields.vue';
++import { fetchOpsExtConfig, findLabels } from '~/ops_ext/config';
+ 
+ import {
+   mockList,
+@@ -16,6 +19,13 @@ import {
+   mockGroupBoardResponse,
+ } from '../mock_data';
+ 
++// gitlab-custom（ops_ext）: このテストでは改造を無効として、GitLab 本来の動きを確かめる
++jest.mock('~/ops_ext/config', () => ({
++  ...jest.requireActual('~/ops_ext/config'),
++  fetchOpsExtConfig: jest.fn().mockResolvedValue({ enabled: false }),
++  findLabels: jest.fn().mockResolvedValue([]),
++}));
++
+ Vue.use(VueApollo);
+ 
+ const projectBoardQueryHandlerSuccess = jest.fn().mockResolvedValue(mockProjectBoardResponse);
+@@ -136,4 +146,73 @@ describe('Issue boards new issue form', () => {
+       expect(projectSelect.exists()).toBe(false);
+     });
+   });
++
++  // gitlab-custom（ops_ext）: 種別・優先度・説明の入力欄
++  describe('ops_ext が有効なとき', () => {
++    const findOpsFields = () => wrapper.findComponent(OpsBoardNewIssueFields);
++
++    beforeEach(async () => {
++      fetchOpsExtConfig.mockResolvedValue({ enabled: true, issue_completion: [] });
++      findLabels.mockResolvedValue([
++        { id: 11, name: '種別:不具合', is_project_label: false },
++        { id: 12, name: '優先度:高', is_project_label: true },
++      ]);
++      wrapper = createComponent({ isGroupBoard: false, provide: { boardType: NAMESPACE_PROJECT } });
++      await waitForPromises();
++    });
++
++    afterEach(() => {
++      fetchOpsExtConfig.mockResolvedValue({ enabled: false });
++      findLabels.mockResolvedValue([]);
++    });
++
++    it('入力欄を表示し、列のラベルとリポジトリを渡す（テスト用の列はラベルなし）', () => {
++      expect(findOpsFields().props()).toMatchObject({
++        listLabel: '',
++        projectPath: mockGroupProjects[0].fullPath,
++      });
++    });
++
++    it('選んだ種別・優先度のラベルと説明を、作成するイシューに入れる', async () => {
++      findOpsFields().vm.$emit('change', {
++        typeLabel: '種別:不具合',
++        priorityLabel: '優先度:高',
++        description: '## 概要\n',
++      });
++      findBoardNewItem().vm.$emit('form-submit', { title: 'Foo' });
++      await waitForPromises();
++
++      expect(findLabels).toHaveBeenCalledWith(mockGroupProjects[0].fullPath, [
++        '種別:不具合',
++        '優先度:高',
++      ]);
++      const input = wrapper.emitted('add-new-issue')[0][0];
++      expect(input.labelIds).toEqual([
++        'gid://gitlab/GroupLabel/11',
++        'gid://gitlab/ProjectLabel/12',
++      ]);
++      expect(input.description).toBe('## 概要\n');
++    });
++
++    it('説明が空なら description を送らない（サーバー側の補完に任せる）', async () => {
++      findOpsFields().vm.$emit('change', { typeLabel: '', priorityLabel: '', description: '  ' });
++      findBoardNewItem().vm.$emit('form-submit', { title: 'Foo' });
++      await waitForPromises();
++
++      expect(wrapper.emitted('add-new-issue')[0][0]).not.toHaveProperty('description');
++    });
++
++    it('ラベルの検索に失敗しても、イシューは作る', async () => {
++      findLabels.mockRejectedValue(new Error('network'));
++      findOpsFields().vm.$emit('change', {
++        typeLabel: '種別:不具合',
++        priorityLabel: '',
++        description: '',
++      });
++      findBoardNewItem().vm.$emit('form-submit', { title: 'Foo' });
++      await waitForPromises();
++
++      expect(wrapper.emitted('add-new-issue')[0][0]).toMatchObject({ title: 'Foo' });
++    });
++  });
+ });
+diff --git a/spec/frontend/boards/components/board_top_bar_spec.js b/spec/frontend/boards/components/board_top_bar_spec.js
+index a1c3fc1e7..bbf99e815 100644
+--- a/spec/frontend/boards/components/board_top_bar_spec.js
++++ b/spec/frontend/boards/components/board_top_bar_spec.js
+@@ -17,6 +17,13 @@ import groupBoardQuery from '~/boards/graphql/group_board.query.graphql';
+ import projectBoardQuery from '~/boards/graphql/project_board.query.graphql';
+ import { mockProjectBoardResponse, mockGroupBoardResponse } from '../mock_data';
+ 
++// gitlab-custom（ops_ext）: このテストでは改造を無効として、GitLab 本来の動きを確かめる
++jest.mock('~/ops_ext/config', () => ({
++  ...jest.requireActual('~/ops_ext/config'),
++  fetchOpsExtConfig: jest.fn().mockResolvedValue({ enabled: false }),
++}));
++
++
+ Vue.use(VueApollo);
+ 
+ describe('BoardTopBar', () => {
+diff --git a/spec/frontend/ops_ext/board_new_issue_fields_spec.js b/spec/frontend/ops_ext/board_new_issue_fields_spec.js
+new file mode 100644
+index 000000000..4030e3a71
+--- /dev/null
++++ b/spec/frontend/ops_ext/board_new_issue_fields_spec.js
+@@ -0,0 +1,114 @@
++import { GlFormTextarea } from '@gitlab/ui';
++import { nextTick } from 'vue';
++import waitForPromises from 'helpers/wait_for_promises';
++import { shallowMountExtended } from 'helpers/vue_test_utils_helper';
++import OpsBoardNewIssueFields from '~/ops_ext/board_new_issue_fields.vue';
++import { fetchIssueTemplate } from '~/ops_ext/config';
++
++jest.mock('~/ops_ext/config', () => ({
++  ...jest.requireActual('~/ops_ext/config'),
++  fetchIssueTemplate: jest.fn(),
++}));
++
++const config = {
++  enabled: true,
++  priority_labels: ['優先度:緊急', '優先度:高', '優先度:中', '優先度:低'],
++  issue_completion: [
++    { boards: ['アラート対応'], status_labels: ['アラート受付'], template: 'Alert' },
++    {
++      boards: ['開発・作業'],
++      status_labels: ['開発受付'],
++      type_choices: [
++        { label: '種別:不具合', template: 'Bug' },
++        { label: '種別:機能追加', template: 'Feature' },
++      ],
++    },
++  ],
++};
++
++describe('OpsBoardNewIssueFields', () => {
++  let wrapper;
++
++  const createComponent = (props = {}) => {
++    wrapper = shallowMountExtended(OpsBoardNewIssueFields, {
++      propsData: { config, projectPath: 'maintenance/ai-ocr', ...props },
++    });
++  };
++
++  const findType = () => wrapper.findComponentByTestId('ops-new-issue-type');
++  const findPriority = () => wrapper.findComponentByTestId('ops-new-issue-priority');
++  const findDescription = () => wrapper.findComponent(GlFormTextarea);
++  const lastChange = () => wrapper.emitted('change').at(-1)[0];
++
++  beforeEach(() => {
++    fetchIssueTemplate.mockImplementation((_path, name) => Promise.resolve(`## ${name} の本文\n`));
++  });
++
++  it('アラート対応ボードでは Alert テンプレートが説明に入り、種別の選択欄は出ない', async () => {
++    createComponent({ boardName: 'アラート対応', listLabel: 'アラート受付' });
++    await waitForPromises();
++
++    expect(fetchIssueTemplate).toHaveBeenCalledWith('maintenance/ai-ocr', 'Alert');
++    expect(findDescription().props('value')).toBe('## Alert の本文\n');
++    expect(findType().exists()).toBe(false);
++    expect(lastChange()).toEqual({
++      typeLabel: '',
++      priorityLabel: '',
++      description: '## Alert の本文\n',
++    });
++  });
++
++  it('優先度の選択肢は、未設定と優先度ラベル', () => {
++    createComponent({ boardName: 'アラート対応', listLabel: 'アラート受付' });
++
++    expect(findPriority().exists()).toBe(true);
++    expect(
++      findPriority()
++        .props('options')
++        .map((o) => o.value),
++    ).toEqual(['', ...config.priority_labels]);
++  });
++
++  it('開発・作業ボードでは、種別を選ぶとその種別のテンプレートが入る', async () => {
++    createComponent({ boardName: '開発・作業', listLabel: '開発受付' });
++    await waitForPromises();
++
++    expect(findType().exists()).toBe(true);
++    expect(findDescription().props('value')).toBe('');
++
++    findType().vm.$emit('input', '種別:機能追加');
++    findType().vm.$emit('change', '種別:機能追加');
++    await waitForPromises();
++
++    expect(fetchIssueTemplate).toHaveBeenLastCalledWith('maintenance/ai-ocr', 'Feature');
++    expect(findDescription().props('value')).toBe('## Feature の本文\n');
++    expect(lastChange().typeLabel).toBe('種別:機能追加');
++  });
++
++  it('説明を書き換えた後は、種別を変えてもテンプレートで上書きしない', async () => {
++    createComponent({ boardName: '開発・作業', listLabel: '開発受付' });
++    await waitForPromises();
++    findType().vm.$emit('input', '種別:不具合');
++    await waitForPromises();
++
++    findDescription().vm.$emit('input', '手で書いた説明');
++    await nextTick();
++    findType().vm.$emit('input', '種別:機能追加');
++    await waitForPromises();
++
++    expect(findDescription().props('value')).toBe('手で書いた説明');
++    expect(lastChange().description).toBe('手で書いた説明');
++  });
++
++  it('グループのボードでリポジトリが未選択の間はテンプレートを読まない', async () => {
++    createComponent({ boardName: 'アラート対応', listLabel: 'アラート受付', projectPath: '' });
++    await waitForPromises();
++
++    expect(fetchIssueTemplate).not.toHaveBeenCalled();
++
++    wrapper.setProps({ projectPath: 'maintenance/avs' });
++    await waitForPromises();
++
++    expect(fetchIssueTemplate).toHaveBeenCalledWith('maintenance/avs', 'Alert');
++  });
++});
+diff --git a/spec/frontend/ops_ext/config_spec.js b/spec/frontend/ops_ext/config_spec.js
+new file mode 100644
+index 000000000..42cb6d823
+--- /dev/null
++++ b/spec/frontend/ops_ext/config_spec.js
+@@ -0,0 +1,245 @@
++import MockAdapter from 'axios-mock-adapter';
++import waitForPromises from 'helpers/wait_for_promises';
++import axios from '~/lib/utils/axios_utils';
++import { HTTP_STATUS_INTERNAL_SERVER_ERROR, HTTP_STATUS_OK } from '~/lib/utils/http_status';
++import {
++  applyExclusive,
++  boardFilterGroupPath,
++  boardFiltersUrl,
++  categoryOf,
++  categoryOrder,
++  completionRuleFor,
++  fetchIssueTemplate,
++  fetchOpsExtConfig,
++  findLabels,
++  labelGid,
++  resetOpsExtConfigCache,
++  stripQuickActions,
++} from '~/ops_ext/config';
++
++const config = {
++  enabled: true,
++  exclusive_label_groups: [
++    { name: '状態', labels: ['アラート受付', 'アラート対応中', '開発受付', '開発中'] },
++    { name: '種別', prefix: '種別:' },
++    { name: '優先度', prefix: '優先度:' },
++  ],
++  issue_completion: [
++    {
++      boards: ['アラート対応'],
++      status_labels: ['アラート受付', 'アラート対応中'],
++      template: 'Alert',
++    },
++    {
++      boards: ['開発・作業'],
++      status_labels: ['開発受付', '開発中'],
++      type_choices: [{ label: '種別:不具合', template: 'Bug' }],
++    },
++    {
++      boards: ['共通作業'],
++      status_labels: ['開発受付', '開発中'],
++      type_choices: [{ label: '種別:保守作業', template: 'Chore' }],
++    },
++  ],
++};
++
++const titles = {
++  1: 'アラート受付',
++  2: 'アラート対応中',
++  3: '開発受付',
++  4: '種別:アラート',
++  5: '種別:不具合',
++  6: '優先度:高',
++  7: '優先度:低',
++  8: '再発',
++};
++const titleOf = (id) => titles[id];
++
++describe('ops_ext config', () => {
++  let mock;
++
++  beforeEach(() => {
++    mock = new MockAdapter(axios);
++    resetOpsExtConfigCache();
++    window.gon = { relative_url_root: '', api_version: 'v4' };
++  });
++
++  afterEach(() => {
++    mock.restore();
++  });
++
++  describe('fetchOpsExtConfig', () => {
++    it('設定を 1 回だけ読む', async () => {
++      mock.onGet('/-/ops_ext/config.json').reply(HTTP_STATUS_OK, config);
++
++      const [a, b] = await Promise.all([fetchOpsExtConfig(), fetchOpsExtConfig()]);
++
++      expect(a).toEqual(config);
++      expect(b).toBe(a);
++      expect(mock.history.get).toHaveLength(1);
++    });
++
++    it('読めないときは無効になる', async () => {
++      mock.onGet('/-/ops_ext/config.json').reply(HTTP_STATUS_INTERNAL_SERVER_ERROR);
++
++      expect(await fetchOpsExtConfig()).toEqual({ enabled: false });
++    });
++
++    it('サーバー側で無効なら無効になる', async () => {
++      mock.onGet('/-/ops_ext/config.json').reply(HTTP_STATUS_OK, { enabled: false });
++
++      expect(await fetchOpsExtConfig()).toEqual({ enabled: false });
++    });
++  });
++
++  describe('categoryOf / categoryOrder', () => {
++    it.each`
++      title            | category
++      ${'開発受付'}    | ${'状態'}
++      ${'種別:不具合'} | ${'種別'}
++      ${'優先度:高'}   | ${'優先度'}
++      ${'再発'}        | ${'その他'}
++    `('$title は $category', ({ title, category }) => {
++      expect(categoryOf(title, config)).toBe(category);
++    });
++
++    it('見出しの順は設定の順で、最後にその他', () => {
++      expect(categoryOrder(config)).toEqual(['状態', '種別', '優先度', 'その他']);
++    });
++  });
++
++  describe('applyExclusive', () => {
++    const apply = (nextIds, prevIds) => applyExclusive({ nextIds, prevIds, titleOf, config });
++
++    it('新しく選んだ状態ラベルを残し、前の状態ラベルを外す', () => {
++      expect(apply([2, 4, 3], [2, 4])).toEqual([4, 3]);
++    });
++
++    it('優先度も 1 つだけになる', () => {
++      expect(apply([6, 7], [6])).toEqual([7]);
++    });
++
++    it('分類が違うラベルはそのまま', () => {
++      expect(apply([3, 5, 6, 8], [3, 5, 6])).toEqual([3, 5, 6, 8]);
++    });
++
++    it('外すだけの操作では何もしない', () => {
++      expect(apply([1], [1, 6])).toEqual([1]);
++    });
++
++    it('無効のときは何もしない', () => {
++      expect(
++        applyExclusive({ nextIds: [6, 7], prevIds: [6], titleOf, config: { enabled: false } }),
++      ).toEqual([6, 7]);
++    });
++  });
++
++  describe('stripQuickActions', () => {
++    it('行頭のクイックアクションだけを取り除き、コードブロックや文中は残す', () => {
++      const text = [
++        '## 概要',
++        'コメントに「/label ~"開発受付"」と書く',
++        '```',
++        '/label ~"コード"',
++        '```',
++        '/label ~"種別:アラート"',
++        '/confidential',
++        '',
++      ].join('\n');
++
++      expect(stripQuickActions(text)).toBe(
++        [
++          '## 概要',
++          'コメントに「/label ~"開発受付"」と書く',
++          '```',
++          '/label ~"コード"',
++          '```',
++          '',
++        ].join('\n'),
++      );
++    });
++  });
++
++  describe('completionRuleFor', () => {
++    it('ボード名が一致するルールを優先する（同じ列のラベルを使うボードを区別する）', () => {
++      expect(
++        completionRuleFor({ boardName: '共通作業', listLabel: '開発受付' }, config).boards,
++      ).toEqual(['共通作業']);
++    });
++
++    it('ボード名が一致しなければ列のラベルで探す', () => {
++      expect(
++        completionRuleFor({ boardName: '別のボード', listLabel: 'アラート受付' }, config).template,
++      ).toBe('Alert');
++    });
++
++    it('見つからなければ null', () => {
++      expect(completionRuleFor({ boardName: 'x', listLabel: 'y' }, config)).toBeNull();
++    });
++  });
++
++  describe('labelGid', () => {
++    it.each`
++      label                                 | gid
++      ${{ id: 3, is_project_label: true }}  | ${'gid://gitlab/ProjectLabel/3'}
++      ${{ id: 4, is_project_label: false }} | ${'gid://gitlab/GroupLabel/4'}
++    `('$gid', ({ label, gid }) => {
++      expect(labelGid(label)).toBe(gid);
++    });
++  });
++
++  describe('findLabels', () => {
++    it('名前が完全に一致するラベルだけを返す', async () => {
++      mock.onGet('/api/v4/projects/g%2Fai-ocr/labels').reply((req) => [
++        HTTP_STATUS_OK,
++        req.params.search === '優先度:高'
++          ? [
++              { id: 1, name: '優先度:高' },
++              { id: 2, name: '優先度:高め' },
++            ]
++          : [{ id: 3, name: '種別:不具合' }],
++      ]);
++
++      const found = await findLabels('g/ai-ocr', ['優先度:高', '', '種別:不具合']);
++
++      expect(found.map((l) => l.id).sort()).toEqual([1, 3]);
++      expect(mock.history.get).toHaveLength(2);
++    });
++  });
++
++  describe('fetchIssueTemplate', () => {
++    it('テンプレートの本文からクイックアクションを除いて返す', async () => {
++      mock
++        .onGet('/api/v4/projects/g%2Fai-ocr/templates/issues/Alert')
++        .reply(HTTP_STATUS_OK, { content: '## 概要\n/label ~"x"\n' });
++
++      expect(await fetchIssueTemplate('g/ai-ocr', 'Alert')).toBe('## 概要\n');
++    });
++
++    it('なければ空文字', async () => {
++      mock.onGet('/api/v4/projects/g%2Fai-ocr/templates/issues/Bug').reply(404);
++
++      expect(await fetchIssueTemplate('g/ai-ocr', 'Bug')).toBe('');
++      await waitForPromises();
++    });
++  });
++
++  describe('boardFilterGroupPath / boardFiltersUrl', () => {
++    it.each`
++      boardType    | fullPath                | groupPath
++      ${'group'}   | ${'maintenance'}        | ${'maintenance'}
++      ${'project'} | ${'maintenance/ai-ocr'} | ${'maintenance'}
++      ${'project'} | ${'a/b/repo'}           | ${'a/b'}
++      ${'project'} | ${'repo'}               | ${null}
++    `('$boardType $fullPath → $groupPath', ({ boardType, fullPath, groupPath }) => {
++      expect(boardFilterGroupPath({ boardType, fullPath })).toBe(groupPath);
++    });
++
++    it('URL', () => {
++      expect(boardFiltersUrl('maintenance')).toBe('/groups/maintenance/-/ops_board_filters');
++      expect(boardFiltersUrl('maintenance', 'abc')).toBe(
++        '/groups/maintenance/-/ops_board_filters/abc',
++      );
++    });
++  });
++});
+diff --git a/spec/frontend/ops_ext/saved_board_filters_spec.js b/spec/frontend/ops_ext/saved_board_filters_spec.js
+new file mode 100644
+index 000000000..d9c38f142
+--- /dev/null
++++ b/spec/frontend/ops_ext/saved_board_filters_spec.js
+@@ -0,0 +1,195 @@
++import { GlButton, GlDisclosureDropdown, GlModal } from '@gitlab/ui';
++import MockAdapter from 'axios-mock-adapter';
++import waitForPromises from 'helpers/wait_for_promises';
++import { shallowMountExtended } from 'helpers/vue_test_utils_helper';
++import { stubComponent } from 'helpers/stub_component';
++import axios from '~/lib/utils/axios_utils';
++import {
++  HTTP_STATUS_CREATED,
++  HTTP_STATUS_NOT_FOUND,
++  HTTP_STATUS_OK,
++} from '~/lib/utils/http_status';
++import { visitUrl } from '~/lib/utils/url_utility';
++import { createAlert } from '~/alert';
++import OpsSavedBoardFilters from '~/ops_ext/saved_board_filters.vue';
++import { fetchOpsExtConfig } from '~/ops_ext/config';
++
++jest.mock('~/alert');
++jest.mock('~/lib/utils/url_utility', () => ({
++  ...jest.requireActual('~/lib/utils/url_utility'),
++  visitUrl: jest.fn(),
++}));
++jest.mock('~/ops_ext/config', () => ({
++  ...jest.requireActual('~/ops_ext/config'),
++  fetchOpsExtConfig: jest.fn(),
++}));
++
++const API = '/groups/maintenance/-/ops_board_filters';
++const BOARD_KEY = 'maintenance/ai-ocr/-/boards/12';
++
++const filters = [
++  {
++    id: 'a',
++    name: '緊急のみ',
++    visibility: 'shared',
++    owner_id: 2,
++    owner_name: 'B',
++    query: 'label_name[]=優先度:緊急',
++  },
++  {
++    id: 'b',
++    name: '自分の担当',
++    visibility: 'private',
++    owner_id: 1,
++    owner_name: 'A',
++    query: 'assignee_username=a',
++  },
++];
++
++describe('OpsSavedBoardFilters', () => {
++  let wrapper;
++  let mock;
++  const modalShow = jest.fn();
++  const modalHide = jest.fn();
++
++  const createComponent = ({
++    boardType = 'project',
++    fullPath = 'maintenance/ai-ocr',
++    isSignedIn = true,
++  } = {}) => {
++    wrapper = shallowMountExtended(OpsSavedBoardFilters, {
++      propsData: { boardId: 'gid://gitlab/Board/12' },
++      provide: { boardType, fullPath, isSignedIn },
++      stubs: {
++        GlModal: stubComponent(GlModal, { methods: { show: modalShow, hide: modalHide } }),
++      },
++    });
++  };
++
++  const findDropdown = () => wrapper.findComponent(GlDisclosureDropdown);
++  const groupNames = () =>
++    findDropdown()
++      .props('items')
++      .map((g) => g.name);
++  const itemTexts = (groupName) =>
++    findDropdown()
++      .props('items')
++      .find((g) => g.name === groupName)
++      .items.map((i) => i.text);
++  const clickItem = (groupName, text) =>
++    findDropdown()
++      .props('items')
++      .find((g) => g.name === groupName)
++      .items.find((i) => i.text === text)
++      .action();
++
++  beforeEach(() => {
++    mock = new MockAdapter(axios);
++    window.gon = { relative_url_root: '', current_user_id: 1 };
++    fetchOpsExtConfig.mockResolvedValue({ enabled: true, board_filters_enabled: true });
++  });
++
++  afterEach(() => {
++    mock.restore();
++  });
++
++  it('このボードの保存した絞り込みを、共有と自分用に分けて表示する', async () => {
++    mock.onGet(API, { params: { board: BOARD_KEY } }).reply(HTTP_STATUS_OK, { filters });
++    createComponent();
++    await waitForPromises();
++
++    expect(groupNames()).toEqual(['共有', '自分用', '操作']);
++    expect(itemTexts('共有')).toEqual(['緊急のみ']);
++    expect(itemTexts('自分用')).toEqual(['自分の担当']);
++  });
++
++  it('選ぶと、その絞り込みの URL を開く', async () => {
++    mock.onGet(API).reply(HTTP_STATUS_OK, { filters });
++    createComponent();
++    await waitForPromises();
++
++    clickItem('共有', '緊急のみ');
++
++    expect(visitUrl).toHaveBeenCalledWith(`${window.location.pathname}?label_name[]=優先度:緊急`);
++  });
++
++  it('今の絞り込みを保存する', async () => {
++    mock.onGet(API).reply(HTTP_STATUS_OK, { filters: [] });
++    mock.onPost(API).reply(HTTP_STATUS_CREATED, { filter: {} });
++    window.history.replaceState(null, '', '/maintenance/ai-ocr/-/boards/12?label_name[]=優先度:高');
++    createComponent();
++    await waitForPromises();
++
++    clickItem('操作', '今の絞り込みを保存…');
++    expect(modalShow).toHaveBeenCalled();
++
++    wrapper.findComponentByTestId('ops-board-filter-name').vm.$emit('input', '高だけ');
++    await waitForPromises();
++    wrapper.findAllComponents(GlModal).at(0).vm.$emit('primary', { preventDefault: jest.fn() });
++    await waitForPromises();
++
++    const body = JSON.parse(mock.history.post[0].data);
++    expect(body).toMatchObject({ name: '高だけ', visibility: 'private', board: BOARD_KEY });
++    // ブラウザは URL の日本語を % 形式で持つ。そのまま保存し、適用時もそのまま開く
++    expect(decodeURIComponent(body.query)).toBe('label_name[]=優先度:高');
++    expect(modalHide).toHaveBeenCalled();
++  });
++
++  it('保存に失敗したらサーバーのメッセージを出す', async () => {
++    mock.onGet(API).reply(HTTP_STATUS_OK, { filters: [] });
++    mock
++      .onPost(API)
++      .reply(403, { message: '共有の絞り込みを保存するには Developer 以上が必要です' });
++    createComponent();
++    await waitForPromises();
++
++    wrapper.findComponentByTestId('ops-board-filter-name').vm.$emit('input', 'x');
++    await waitForPromises();
++    wrapper.findAllComponents(GlModal).at(0).vm.$emit('primary', { preventDefault: jest.fn() });
++    await waitForPromises();
++
++    expect(createAlert).toHaveBeenCalledWith({
++      message: '共有の絞り込みを保存するには Developer 以上が必要です',
++    });
++  });
++
++  it('削除できる', async () => {
++    mock.onGet(API).reply(HTTP_STATUS_OK, { filters });
++    mock.onDelete(`${API}/b`).reply(204);
++    createComponent();
++    await waitForPromises();
++
++    wrapper.findAllComponents(GlButton).at(1).vm.$emit('click');
++    await waitForPromises();
++
++    expect(mock.history.delete[0].url).toBe(`${API}/b`);
++  });
++
++  it.each`
++    description                  | setup
++    ${'保存先が使えない（404）'} | ${(m) => m.onGet(API).reply(HTTP_STATUS_NOT_FOUND)}
++    ${'改造の設定が無効'}        | ${() => fetchOpsExtConfig.mockResolvedValue({ enabled: false })}
++  `('$description ときは表示しない', async ({ setup }) => {
++    setup(mock);
++    createComponent();
++    await waitForPromises();
++
++    expect(findDropdown().exists()).toBe(false);
++  });
++
++  it('グループに属さないリポジトリのボードでは表示しない', async () => {
++    createComponent({ fullPath: 'repo' });
++    await waitForPromises();
++
++    expect(findDropdown().exists()).toBe(false);
++    expect(mock.history.get).toHaveLength(0);
++  });
++
++  it('グループのボードでは、そのグループの保存先を使う', async () => {
++    mock.onGet(API).reply(HTTP_STATUS_OK, { filters: [] });
++    createComponent({ boardType: 'group', fullPath: 'maintenance' });
++    await waitForPromises();
++
++    expect(mock.history.get[0].params.board).toBe('maintenance/-/boards/12');
++  });
++});
+diff --git a/spec/frontend/super_sidebar/components/menu_section_spec.js b/spec/frontend/super_sidebar/components/menu_section_spec.js
+index e872bbb91..374e537cd 100644
+--- a/spec/frontend/super_sidebar/components/menu_section_spec.js
++++ b/spec/frontend/super_sidebar/components/menu_section_spec.js
+@@ -41,6 +41,51 @@ describe('MenuSection component', () => {
+     });
+   };
+ 
++  describe('gitlab-custom（ops_ext）の14系の動き', () => {
++    const classicItem = {
++      title: 'Issues',
++      link: '/issues',
++      items: [{ id: 'list', title: 'List', link: '/issues' }],
++    };
++
++    it('見出しはそのページへのリンクになり、開閉のボタンにならない', () => {
++      createWrapper(classicItem, { opsClassic: true });
++
++      expect(findNavItem().props('href')).toBe('/issues');
++      expect(findNavItem().props('isParent')).toBe(false);
++      expect(findNavItem().attributes('aria-expanded')).toBeUndefined();
++    });
++
++    it('今いるページを含む見出しだけが開いて選択状態になる', () => {
++      createWrapper({ ...classicItem, is_active: true }, { opsClassic: true });
++
++      expect(findCollapse().props('visible')).toBe(true);
++      expect(findNavItem().props('selected')).toBe(true);
++    });
++
++    it('ほかの見出しは閉じていて、クリックしても開閉しない', async () => {
++      createWrapper(classicItem, { opsClassic: true });
++      findNavItem().vm.$emit('click');
++      await nextTick();
++
++      expect(findCollapse().props('visible')).toBe(false);
++    });
++
++    it('閉じた見出しにマウスを乗せると中身が出る', async () => {
++      createWrapper(classicItem, { opsClassic: true, hasFlyout: true });
++      findNavItem().vm.$emit('pointerover', { pointerType: 'mouse' });
++      await nextTick();
++
++      expect(findFlyout().exists()).toBe(true);
++    });
++
++    it('前回開いていた見出しの記録（expanded）は使わない', () => {
++      createWrapper(classicItem, { opsClassic: true, expanded: true });
++
++      expect(findCollapse().props('visible')).toBe(false);
++    });
++  });
++
+   it('renders its title', () => {
+     createWrapper({ title: 'Asdf' });
+     expect(findNavItem().text()).toBe('Asdf');
+diff --git a/spec/frontend/super_sidebar/components/sidebar_menu_spec.js b/spec/frontend/super_sidebar/components/sidebar_menu_spec.js
+index 3984cdf83..903c11191 100644
+--- a/spec/frontend/super_sidebar/components/sidebar_menu_spec.js
++++ b/spec/frontend/super_sidebar/components/sidebar_menu_spec.js
+@@ -89,6 +89,50 @@ describe('Sidebar Menu', () => {
+     findNonStaticItemsSection().findAllComponents(MenuSection);
+   const findSettingsPortal = () => wrapper.findComponent(Portal);
+ 
++  describe('gitlab-custom（ops_ext）の14系の並び', () => {
++    const classicItems = [
++      { id: 'project_overview', title: 'ai-ocr', link: '/ai-ocr' },
++      {
++        id: 'work_items_menu',
++        title: 'Issues',
++        link: '/issues',
++        items: [{ id: 'issue_list', title: 'List', link: '/issues' }],
++      },
++      { id: 'merge_requests_menu', title: 'Merge requests', link: '/mrs', items: [] },
++      {
++        id: 'settings_menu',
++        title: 'Settings',
++        link: '/edit',
++        items: [{ id: 'general', title: 'General', link: '/edit' }],
++      },
++    ];
++
++    beforeEach(() => {
++      createWrapper({ items: classicItems, panelType: 'project', opsClassicNav: true });
++    });
++
++    it('一番上にプロジェクト名のリンクを出す', () => {
++      expect(findStaticItems().wrappers.map((w) => w.props('item').title)).toEqual(['ai-ocr']);
++    });
++
++    it('サーバーから来た順に見出しを並べ、中身のない見出しはただのリンクにする', () => {
++      expect(findNonStaticSectionItems().wrappers.map((w) => w.props('item').title)).toEqual([
++        'Issues',
++        'Settings',
++      ]);
++      expect(findNonStaticSectionItems().wrappers.every((w) => w.props('opsClassic'))).toBe(true);
++      expect(findNonStaticItems().wrappers.map((w) => w.props('item').title)).toContain(
++        'Merge requests',
++      );
++    });
++
++    it('ピン留めと機能の一覧は出さない', () => {
++      expect(findPinnedSection().exists()).toBe(false);
++      expect(findMainMenuSeparator().exists()).toBe(false);
++      expect(wrapper.findByTestId('feature-library-trigger').exists()).toBe(false);
++    });
++  });
++
+   describe('Static section', () => {
+     describe('when the sidebar supports pins', () => {
+       beforeEach(() => {
+diff --git a/spec/frontend/work_items/components/work_item_labels_spec.js b/spec/frontend/work_items/components/work_item_labels_spec.js
+index 001f9f8c8..8a9157b5b 100644
+--- a/spec/frontend/work_items/components/work_item_labels_spec.js
++++ b/spec/frontend/work_items/components/work_item_labels_spec.js
+@@ -13,6 +13,7 @@ import projectLabelsQuery from '~/sidebar/components/labels/labels_select_widget
+ import updateWorkItemMutation from '~/work_items/graphql/update_work_item.mutation.graphql';
+ import workItemByIidQuery from '~/work_items/graphql/work_item_by_iid.query.graphql';
+ import WorkItemLabels from '~/work_items/components/work_item_labels.vue';
++import { fetchOpsExtConfig } from '~/ops_ext/config';
+ import WorkItemSidebarDropdownWidget from '~/work_items/components/shared/work_item_sidebar_dropdown_widget.vue';
+ import { ISSUABLE_CHANGE_LABEL } from '~/behaviors/shortcuts/keybindings';
+ import {
+@@ -25,6 +26,12 @@ import {
+   mockLabels,
+ } from 'ee_else_ce_jest/work_items/mock_data';
+ 
++// gitlab-custom（ops_ext）: このテストでは改造を無効として、GitLab 本来の動きを確かめる
++jest.mock('~/ops_ext/config', () => ({
++  ...jest.requireActual('~/ops_ext/config'),
++  fetchOpsExtConfig: jest.fn().mockResolvedValue({ enabled: false }),
++}));
++
+ Vue.use(VueApollo);
+ 
+ const mockFullPath = 'test-project-path';
+@@ -595,4 +602,109 @@ describe('WorkItemLabels component', () => {
+       });
+     });
+   });
++
++  // gitlab-custom（ops_ext）: ラベルの分類表示と排他制御
++  describe('ops_ext が有効なとき', () => {
++    const [label1, label2, label3] = mockLabels;
++    const opsConfig = {
++      enabled: true,
++      exclusive_label_groups: [
++        { name: '状態', labels: [label1.title, label3.title] },
++        { name: '種別', prefix: 'Label::' },
++      ],
++    };
++    const noLabelsHandler = jest
++      .fn()
++      .mockResolvedValue(workItemByIidResponseFactory({ labels: [] }));
++    const label1Handler = jest
++      .fn()
++      .mockResolvedValue(workItemByIidResponseFactory({ labels: [label1] }));
++
++    beforeEach(() => {
++      fetchOpsExtConfig.mockResolvedValue(opsConfig);
++    });
++
++    afterEach(() => {
++      fetchOpsExtConfig.mockResolvedValue({ enabled: false });
++    });
++
++    it('ラベルの一覧を分類の見出しで区切る', async () => {
++      createComponent({ workItemQueryHandler: noLabelsHandler });
++      await waitForPromises();
++      showDropdown();
++      await waitForPromises();
++
++      expect(findWorkItemSidebarDropdownWidget().props('listItems')).toEqual([
++        {
++          text: '状態',
++          options: [
++            { color: label1.color, text: label1.title, value: label1.id },
++            { color: label3.color, text: label3.title, value: label3.id },
++          ],
++        },
++        { text: '種別', options: [{ color: label2.color, text: label2.title, value: label2.id }] },
++      ]);
++    });
++
++    it('開いている間も選択の変更を反映する設定を渡す', async () => {
++      createComponent({ workItemQueryHandler: noLabelsHandler });
++      await waitForPromises();
++
++      expect(findWorkItemSidebarDropdownWidget().props('syncWhileEditing')).toBe(true);
++    });
++
++    it('同じ分類のラベルを選ぶと、前に選んでいたものが外れる', async () => {
++      createComponent({ workItemQueryHandler: noLabelsHandler });
++      await waitForPromises();
++      showDropdown();
++      await waitForPromises();
++
++      findWorkItemSidebarDropdownWidget().vm.$emit('update-selected', [label1Id]);
++      await nextTick();
++      findWorkItemSidebarDropdownWidget().vm.$emit('update-selected', [label1Id, label3Id]);
++      await nextTick();
++
++      expect(findWorkItemSidebarDropdownWidget().props('itemValue')).toEqual([label3Id]);
++    });
++
++    it('分類が違うラベルは両方残る', async () => {
++      createComponent({ workItemQueryHandler: noLabelsHandler });
++      await waitForPromises();
++      showDropdown();
++      await waitForPromises();
++
++      findWorkItemSidebarDropdownWidget().vm.$emit('update-selected', [label1Id]);
++      await nextTick();
++      findWorkItemSidebarDropdownWidget().vm.$emit('update-selected', [label1Id, label2Id]);
++      await nextTick();
++
++      expect(findWorkItemSidebarDropdownWidget().props('itemValue')).toEqual([label1Id, label2Id]);
++    });
++
++    it('保存するときは、保存済みの同じ分類のラベルを外す', async () => {
++      const mutationHandler = jest
++        .fn()
++        .mockResolvedValue(updateWorkItemMutationResponseFactory({ labels: [label3] }));
++      createComponent({
++        workItemQueryHandler: label1Handler,
++        updateWorkItemMutationHandler: mutationHandler,
++      });
++      await waitForPromises();
++      showDropdown();
++      await waitForPromises();
++
++      // ドロップダウンの中で状態が同期しなかった場合（両方選ばれたまま閉じた場合）でも正しく保存する
++      findWorkItemSidebarDropdownWidget().vm.$emit('update-value', [label1Id, label3Id]);
++      await waitForPromises();
++
++      expect(mutationHandler).toHaveBeenCalledWith(
++        expect.objectContaining({
++          input: {
++            id: mockWorkItemId,
++            labelsWidget: { addLabelIds: [label3Id], removeLabelIds: [label1Id] },
++          },
++        }),
++      );
++    });
++  });
+ });

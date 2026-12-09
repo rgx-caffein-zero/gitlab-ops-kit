@@ -1,0 +1,263 @@
+diff --git a/app/assets/javascripts/boards/components/board_new_issue.vue b/app/assets/javascripts/boards/components/board_new_issue.vue
+index 03c9739c2..3ed2ed001 100644
+--- a/app/assets/javascripts/boards/components/board_new_issue.vue
++++ b/app/assets/javascripts/boards/components/board_new_issue.vue
+@@ -2,6 +2,8 @@
+ import { s__ } from '~/locale';
+ import { getMilestone, formatIssueInput, getBoardQuery } from 'ee_else_ce/boards/boards_util';
+ 
++import { fetchOpsExtConfig, findLabels, labelGid } from '~/ops_ext/config';
++import OpsBoardNewIssueFields from '~/ops_ext/board_new_issue_fields.vue';
+ import { setError } from '../graphql/cache_updates';
+ 
+ import BoardNewItem from './board_new_item.vue';
+@@ -14,6 +16,7 @@ export default {
+   },
+   components: {
+     BoardNewItem,
++    OpsBoardNewIssueFields,
+     ProjectSelect,
+   },
+   inject: ['boardType', 'fullPath', 'isGroupBoard', 'isEpicBoard'],
+@@ -32,6 +35,9 @@ export default {
+     return {
+       selectedProject: {},
+       board: {},
++      // gitlab-custom（ops_ext）: 種別・優先度・説明の入力欄
++      opsConfig: { enabled: false },
++      opsFields: { typeLabel: '', priorityLabel: '', description: '' },
+     };
+   },
+   apollo: {
+@@ -67,23 +73,44 @@ export default {
+     projectPath() {
+       return this.isGroupBoard ? this.selectedProject.fullPath : this.fullPath;
+     },
++    showOpsFields() {
++      return this.opsConfig.enabled && !this.isEpicBoard;
++    },
++  },
++  async created() {
++    this.opsConfig = await fetchOpsExtConfig();
+   },
+   methods: {
+-    submit({ title }) {
++    async submit({ title }) {
+       const labels = this.list.label ? [this.list.label] : [];
+       const assignees = this.list.assignee ? [this.list.assignee] : [];
+       const milestone = getMilestone(this.list);
++      const opsInput = await this.opsIssueInput();
+ 
+       return this.addNewIssueToList({
+         issueInput: {
+           title,
+-          labelIds: labels?.map((l) => l.id),
++          labelIds: [...(labels?.map((l) => l.id) || []), ...opsInput.labelIds],
+           assigneeIds: assignees?.map((a) => a?.id),
+           milestoneId: milestone?.id,
+           projectPath: this.projectPath,
++          ...(opsInput.description ? { description: opsInput.description } : {}),
+         },
+       });
+     },
++    // gitlab-custom（ops_ext）: 選んだ種別・優先度のラベルと説明。失敗しても起票自体は続ける
++    async opsIssueInput() {
++      if (!this.showOpsFields) return { labelIds: [], description: '' };
++      const { typeLabel, priorityLabel, description } = this.opsFields;
++      let labelIds = [];
++      try {
++        const found = await findLabels(this.projectPath, [typeLabel, priorityLabel]);
++        labelIds = found.map((l) => labelGid(l));
++      } catch (e) {
++        labelIds = [];
++      }
++      return { labelIds, description: (description || '').trim() ? description : '' };
++    },
+     addNewIssueToList({ issueInput }) {
+       const { labels, assignee, milestone, weight } = this.board;
+       const config = {
+@@ -116,5 +143,13 @@ export default {
+     @form-cancel="cancel"
+   >
+     <project-select v-if="isGroupBoard" v-model="selectedProject" />
++    <ops-board-new-issue-fields
++      v-if="showOpsFields"
++      :config="opsConfig"
++      :board-name="board.name"
++      :list-label="list.label ? list.label.title : ''"
++      :project-path="projectPath"
++      @change="opsFields = $event"
++    />
+   </board-new-item>
+ </template>
+diff --git a/app/assets/javascripts/ops_ext/board_new_issue_fields.vue b/app/assets/javascripts/ops_ext/board_new_issue_fields.vue
+new file mode 100644
+index 000000000..b0d5b6aa8
+--- /dev/null
++++ b/app/assets/javascripts/ops_ext/board_new_issue_fields.vue
+@@ -0,0 +1,165 @@
++<script>
++// gitlab-custom（ops_ext）: ボードの「＋」の入力欄に足す項目（種別・優先度・説明）
++// - 説明欄には、ボードに対応するテンプレートの本文を最初から入れる（その場で書き換えられる）
++// - 種別が 1 つに決まらないボード（開発・作業など）では、種別を選ぶと、その種別のテンプレートを入れる
++// - 説明を手で書き換えた後は、種別を変えてもテンプレートで上書きしない
++import { GlFormGroup, GlFormSelect, GlFormTextarea } from '@gitlab/ui';
++import { s__ } from '~/locale';
++import { completionRuleFor, fetchIssueTemplate } from './config';
++
++export default {
++  name: 'OpsBoardNewIssueFields',
++  components: {
++    GlFormGroup,
++    GlFormSelect,
++    GlFormTextarea,
++  },
++  props: {
++    config: {
++      type: Object,
++      required: true,
++    },
++    boardName: {
++      type: String,
++      required: false,
++      default: '',
++    },
++    listLabel: {
++      type: String,
++      required: false,
++      default: '',
++    },
++    projectPath: {
++      type: String,
++      required: false,
++      default: '',
++    },
++  },
++  emits: ['change'],
++  data() {
++    return {
++      typeLabel: '',
++      priorityLabel: '',
++      description: '',
++      descriptionEdited: false,
++      loadingTemplate: false,
++    };
++  },
++  computed: {
++    rule() {
++      return completionRuleFor(
++        { boardName: this.boardName, listLabel: this.listLabel },
++        this.config,
++      );
++    },
++    typeChoices() {
++      return this.rule?.type_choices || [];
++    },
++    typeOptions() {
++      return [
++        { value: '', text: s__('OpsExt|（選択してください）') },
++        ...this.typeChoices.map((c) => ({ value: c.label, text: c.label })),
++      ];
++    },
++    priorityOptions() {
++      return [
++        { value: '', text: s__('OpsExt|（未設定）') },
++        ...(this.config.priority_labels || []).map((p) => ({ value: p, text: p })),
++      ];
++    },
++    templateName() {
++      if (this.typeChoices.length) {
++        return this.typeChoices.find((c) => c.label === this.typeLabel)?.template || '';
++      }
++      return this.rule?.template || '';
++    },
++  },
++  watch: {
++    templateName: {
++      handler() {
++        this.loadTemplate();
++      },
++    },
++    projectPath() {
++      this.loadTemplate();
++    },
++  },
++  mounted() {
++    this.loadTemplate();
++    this.emitChange();
++  },
++  methods: {
++    async loadTemplate() {
++      if (this.descriptionEdited || !this.projectPath) return;
++      if (!this.templateName) {
++        this.description = '';
++        this.emitChange();
++        return;
++      }
++      this.loadingTemplate = true;
++      const name = this.templateName;
++      const body = await fetchIssueTemplate(this.projectPath, name);
++      this.loadingTemplate = false;
++      // 読み込み中に種別や説明が変わっていたら反映しない
++      if (name !== this.templateName || this.descriptionEdited) return;
++      this.description = body;
++      this.emitChange();
++    },
++    onDescriptionInput(value) {
++      this.description = value;
++      this.descriptionEdited = true;
++      this.emitChange();
++    },
++    emitChange() {
++      this.$emit('change', {
++        typeLabel: this.typeLabel,
++        priorityLabel: this.priorityLabel,
++        description: this.description,
++      });
++    },
++  },
++};
++</script>
++
++<template>
++  <div class="gl-mt-3" data-testid="ops-board-new-issue-fields">
++    <gl-form-group
++      v-if="typeChoices.length"
++      :label="s__('OpsExt|種別')"
++      label-for="ops-new-issue-type"
++      label-size="sm"
++    >
++      <gl-form-select
++        id="ops-new-issue-type"
++        v-model="typeLabel"
++        :options="typeOptions"
++        data-testid="ops-new-issue-type"
++        @change="emitChange"
++      />
++    </gl-form-group>
++    <gl-form-group :label="s__('OpsExt|優先度')" label-for="ops-new-issue-priority" label-size="sm">
++      <gl-form-select
++        id="ops-new-issue-priority"
++        v-model="priorityLabel"
++        :options="priorityOptions"
++        data-testid="ops-new-issue-priority"
++        @change="emitChange"
++      />
++    </gl-form-group>
++    <gl-form-group
++      :label="s__('OpsExt|説明')"
++      label-for="ops-new-issue-description"
++      label-size="sm"
++      :description="loadingTemplate ? s__('OpsExt|テンプレートを読み込んでいます…') : ''"
++    >
++      <gl-form-textarea
++        id="ops-new-issue-description"
++        :value="description"
++        rows="6"
++        no-resize
++        data-testid="ops-new-issue-description"
++        @input="onDescriptionInput"
++      />
++    </gl-form-group>
++  </div>
++</template>

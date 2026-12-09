@@ -1,0 +1,59 @@
+services:
+  gitlab:
+    image: gitlab/gitlab-ce:${GITLAB_VERSION}
+    container_name: gitlab
+    hostname: gitlab
+    restart: unless-stopped
+    shm_size: 256m
+    ports:
+      - "8929:8929"   # Web
+      - "2424:22"     # Git over SSH
+    environment:
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url 'http://${GITLAB_HOST:-localhost}:8929'
+        gitlab_rails['gitlab_shell_ssh_port'] = 2424
+        gitlab_rails['time_zone'] = 'Asia/Tokyo'
+
+        # メール送信は Mailpit へ（画面で確認するだけ。外部には出ない）
+        gitlab_rails['smtp_enable'] = true
+        gitlab_rails['smtp_address'] = 'mailpit'
+        gitlab_rails['smtp_port'] = 1025
+        gitlab_rails['smtp_enable_starttls_auto'] = false
+        gitlab_rails['smtp_tls'] = false
+        gitlab_rails['gitlab_email_from'] = 'gitlab@example.test'
+
+        # 省メモリ設定（公式「メモリ制約環境」向け推奨値）
+        puma['worker_processes'] = 0
+        sidekiq['concurrency'] = 10
+        prometheus_monitoring['enable'] = false
+        gitlab_rails['env'] = { 'MALLOC_CONF' => 'dirty_decay_ms:1000,muzzy_decay_ms:1000' }
+
+        # 検証で使わない機能
+        gitlab_kas['enable'] = false
+    volumes:
+      - ${GITLAB_HOME}/config:/etc/gitlab
+      - ${GITLAB_HOME}/logs:/var/log/gitlab
+      - ${GITLAB_HOME}/data:/var/opt/gitlab
+    networks: [gitlab-net]
+
+  runner:
+    image: gitlab/gitlab-runner:${RUNNER_VERSION}
+    container_name: gitlab-runner
+    restart: unless-stopped
+    depends_on: [gitlab]
+    volumes:
+      - ./runner/config:/etc/gitlab-runner
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [gitlab-net]
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: mailpit
+    restart: unless-stopped
+    ports:
+      - "8025:8025"   # メール確認画面
+    networks: [gitlab-net]
+
+networks:
+  gitlab-net:
+    name: gitlab-net

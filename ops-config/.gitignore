@@ -1,0 +1,6 @@
+# 接続情報（トークンを含む）
+ops.env
+
+# Python
+__pycache__/
+*.pyc

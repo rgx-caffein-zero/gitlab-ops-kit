@@ -1,0 +1,43 @@
+# ops-config を CI から反映するためのパイプライン（任意）
+#
+# 事前準備:
+#   - GITLAB_API_URL: 管理エリアの CI/CD 変数に登録済みであること（検証環境: http://gitlab:8929/api/v4）
+#   - GITLAB_TOKEN  : このプロジェクトの CI/CD 変数に登録（「マスク」「保護」をオン）
+#   - PROJECTS_FILE : 社用環境では projects.company.yml を CI/CD 変数に登録
+#
+# 流れ:
+#   - test ジョブがスクリプトのテストを実行する（GitLab には接続しない）
+#   - MR を作ると plan ジョブが差分を表示する（何も変更しない）
+#   - main にマージすると plan が実行され、apply ジョブを手動で実行すると反映される
+
+stages: [test, plan, apply]
+
+default:
+  image: python:3.12-alpine
+  before_script:
+    - pip install --quiet --disable-pip-version-check pyyaml
+
+test:
+  stage: test
+  script:
+    # gitlab-custom/config/ops_ext.yml との一致確認は、同じリポジトリにないので飛ばす
+    - python3 -m unittest discover -s tests
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+plan:
+  stage: plan
+  script:
+    - python3 scripts/apply.py
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+apply:
+  stage: apply
+  script:
+    - python3 scripts/apply.py --apply
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
