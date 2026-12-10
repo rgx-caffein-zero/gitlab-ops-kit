@@ -205,6 +205,44 @@ python3 scripts/gen_ops_ext.py --output ~/gitlab-custom/config/ops_ext.yml
 社内のネットワークでプロキシ（`HTTP_PROXY` / `HTTPS_PROXY`）を使っている場合、社内の GitLab 宛てもプロキシを通ってしまうことがあります。
 接続できないときは `NO_PROXY` に GitLab のホスト名を追加してください。
 
+## PyYAML を読み込めないと表示される
+
+スクリプトは PyYAML を使います。入れたはずなのに「PyYAML を読み込めません」と出る場合は、
+**PyYAML を入れた先の Python と、スクリプトを実行している Python が別物**になっています。
+GPU を使う PC では、conda・pyenv・venv の python3 が PATH の先頭にあることが多く、
+`sudo apt-get install python3-yaml` は Ubuntu 標準の Python（`/usr/bin/python3`）にしか入りません。
+
+エラーに「実行している Python」が表示されるので、まずそれを確認します。次のコマンドでも確認できます。
+
+```bash
+which -a python3                                  # 複数出たら、一番上が実際に使われる
+python3 -c "import sys; print(sys.executable)"    # 実行している Python
+/usr/bin/python3 -c "import yaml; print(yaml.__file__)"   # Ubuntu 標準の Python に PyYAML が入っているか
+```
+
+直し方は、次のどれか1つです。
+
+| 方法 | コマンド | 向いている場合 |
+| --- | --- | --- |
+| Ubuntu 標準の Python で動かす | `sudo apt-get install -y python3-yaml` のあと `/usr/bin/python3 scripts/apply.py` | いちばん確実。conda などを触りたくない |
+| 実行している Python に入れる | `python3 -m pip install pyyaml` | conda・pyenv の Python をそのまま使いたい |
+| このリポジトリ専用の venv を作る | 下のコマンド | ほかの環境に影響を出したくない |
+
+```bash
+sudo apt-get install -y python3-venv     # 未導入の場合のみ
+python3 -m venv .venv
+.venv/bin/pip install pyyaml
+.venv/bin/python scripts/apply.py         # 以後は .venv/bin/python で実行する
+```
+
+補足:
+
+- Ubuntu 23.04 以降は、標準の Python に `pip install` すると `externally-managed-environment` で断られ、PyYAML は入りません。
+  標準の Python には apt（`python3-yaml`）で入れるか、venv を使ってください
+- 社内のプロキシの内側で `pip install` が失敗する場合は、`pip install --proxy http://<プロキシ>:<ポート> pyyaml` のようにプロキシを指定します
+- `sudo python3 scripts/apply.py` のように sudo を付けると、別の Python（root の環境）で動くことがあります。スクリプトは sudo なしで実行してください
+- `.venv/` はリポジトリに含めないでください（`.gitignore` に入れてあります）
+
 ## 注意
 
 - **ラベルは削除しません**。定義から外しても GitLab には残ります（イシューからラベルが外れるのを防ぐため）。不要なラベルは画面で削除してください

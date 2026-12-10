@@ -224,6 +224,58 @@ bash tests/run_unit_tests.sh
 
 Ruby が入っていなければ、GitLab の公式イメージに入っている Ruby で実行します。
 
+## 社内プロキシの内側でビルドする
+
+社内の PC など、プロキシを通さないと外に出られない環境でビルドする場合の設定です。
+プロキシを使わない環境では何もしなくてよく、`.env` がなければ今までどおりプロキシなしで通信します。
+
+ビルドの通信は2種類あり、設定する場所がそれぞれ違います。
+
+| 通信 | 誰が通信するか | 設定する場所 |
+| --- | --- | --- |
+| 元にするイメージ（node、gitlab/gitlab-ce）の取得 | Docker 本体 | Docker 本体のプロキシ設定（下の 2） |
+| apt-get、gitlab.com からの GitLab のソースの取得、yarn install | ビルドの中のコマンド | このフォルダの `.env`（下の 1） |
+
+1. このフォルダに `.env` を作り、プロキシを書く
+
+   ```bash
+   cp .env.example .env
+   # .env の HTTP_PROXY・HTTPS_PROXY（必要なら NO_PROXY）の行頭の # を外して、社内のプロキシに書き換える
+   ```
+
+   `bash build.sh` を実行すると、最初に「プロキシ: http://…（.env）」と表示されます。
+   プロキシの値はビルド中だけ使われ、できあがったイメージには残りません。`.env` もイメージには入りません。
+   認証付きのプロキシ（`http://ユーザー名:パスワード@…`）の場合、画面にはパスワードを伏せて表示します。`.env` は人に渡さないでください
+
+2. Docker 本体にもプロキシを設定する（まだの場合）
+
+   ```bash
+   docker info | grep -i proxy        # 何も出なければ未設定
+   sudo mkdir -p /etc/systemd/system/docker.service.d
+   sudo tee /etc/systemd/system/docker.service.d/http-proxy.conf >/dev/null <<'CONF'
+   [Service]
+   Environment="HTTP_PROXY=http://proxy.example.co.jp:8080"
+   Environment="HTTPS_PROXY=http://proxy.example.co.jp:8080"
+   Environment="NO_PROXY=localhost,127.0.0.1"
+   CONF
+   sudo systemctl daemon-reload
+   sudo systemctl restart docker      # 動いているコンテナ（検証環境の GitLab など）は一度止まり、自動で起動し直す
+   docker info | grep -i proxy        # 設定した値が出れば完了
+   ```
+
+   `.env` にプロキシを書いたのに Docker 本体が未設定のときは、`build.sh` が注意を表示します。
+   元にするイメージがすでに手元にあれば（`docker images` に node と gitlab/gitlab-ce がある）、この設定がなくてもビルドできます。
+   検証環境（`gitlab` フォルダ）の `docker compose` でイメージを取得するときも、この設定が使われます。
+
+うまくいかないとき:
+
+| 表示 | 対処 |
+| --- | --- |
+| `Could not resolve host: gitlab.com`、`Connection timed out` | `.env` のプロキシの値を確認する。`bash build.sh` の最初の「プロキシ:」が「なし」なら `.env` が読まれていない（行頭の # を外したか、このフォルダに置いたか） |
+| `failed to resolve source metadata`、`pull access denied`（node、gitlab/gitlab-ce） | Docker 本体のプロキシ（上の 2）が未設定 |
+| `SSL certificate problem`、`self signed certificate in certificate chain`、`unable to get local issuer certificate` | 社内のプロキシが通信を検査していて、社内の証明書が必要。今のビルドは社内の証明書には対応していないので、エラーの表示を添えて相談する |
+| `407 Proxy Authentication Required` | 認証付きのプロキシ。`.env` を `http://ユーザー名:パスワード@…` の形にする（パスワードに `@` や `:` があれば `%40`、`%3A` に置き換える） |
+
 ## 社内の GitLab（EC2、Docker なし）に適用する
 
 画面の改変も適用する場合は、先に Docker のある環境（PC の WSL など）で画面のファイルを取り出しておきます。

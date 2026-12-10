@@ -32,7 +32,16 @@ RUN TAG="v${GITLAB_VERSION%%-*}" \
 
 WORKDIR /src/gitlab
 # 依存パッケージ（差分を変えても、ここはキャッシュが使われる）
-RUN yarn install --frozen-lockfile --non-interactive --network-timeout 600000
+# 社内プロキシ: build.sh が .env の値を HTTP_PROXY・HTTPS_PROXY として渡したときだけ yarn に設定する
+# （apt-get と git は、渡された環境変数をそのまま使う。プロキシの値はイメージには残らない）
+RUN set -e; \
+    if [ -n "${HTTPS_PROXY:-}" ]; then \
+      yarn config set proxy "${HTTP_PROXY:-$HTTPS_PROXY}" >/dev/null; \
+      yarn config set https-proxy "${HTTPS_PROXY}" >/dev/null; \
+    fi; \
+    yarn install --frozen-lockfile --non-interactive --network-timeout 600000; \
+    yarn config delete proxy >/dev/null; \
+    yarn config delete https-proxy >/dev/null
 
 # 差分を当てる（当たらなければ、どの差分で失敗したかを表示して止める）
 COPY patches/ /patches/

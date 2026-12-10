@@ -13,6 +13,17 @@ fi
 
 TAG="$IMAGE_TAG"
 
+echo "==> プロキシ: ${PROXY_SUMMARY}"
+if [ "${#PROXY_BUILD_ARGS[@]}" -gt 0 ]; then
+  # 元にするイメージ（node、gitlab/gitlab-ce）の取得は Docker 本体（デーモン）が行うので、.env のプロキシは効かない。
+  # Docker 本体にプロキシが設定されていなければ、取得の段階で失敗するので知らせる
+  daemon_proxy="$(docker info --format '{{.HTTPSProxy}}{{.HTTPProxy}}' 2>/dev/null || true)"
+  if [ -z "$daemon_proxy" ]; then
+    echo "    注意: Docker 本体にプロキシが設定されていません。元にするイメージ（node、gitlab/gitlab-ce）がまだ手元になければ、"
+    echo "          取得で失敗します。README の「社内プロキシの内側でビルドする」の手順で Docker 本体にも設定してください。"
+  fi
+fi
+
 echo "==> 単体テスト"
 bash tests/run_unit_tests.sh
 
@@ -35,6 +46,7 @@ DOCKER_BUILDKIT=1 docker build \
   --build-arg GITLAB_VERSION="${GITLAB_VERSION}" \
   --build-arg OPS_REVISION="${OPS_REVISION}" \
   --build-arg NODE_HEAP_MB="${NODE_HEAP_MB:-6144}" \
+  ${PROXY_BUILD_ARGS[@]+"${PROXY_BUILD_ARGS[@]}"} \
   -t "${TAG}" -t "gitlab-custom:latest" .
 
 echo

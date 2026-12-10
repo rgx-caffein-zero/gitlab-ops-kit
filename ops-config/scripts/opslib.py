@@ -21,8 +21,18 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:
     import yaml
-except ImportError:
-    sys.exit("PyYAML が必要です。Ubuntu では: sudo apt-get install -y python3-yaml")
+except ImportError as e:
+    # PyYAML を入れたのに読み込めないときは、たいてい「入れた先の Python」と「実行している Python」が違う
+    # （conda・pyenv・venv の python3 が PATH の先頭にある、など）。どの Python で動いているかを示す
+    sys.exit(
+        "PyYAML を読み込めません。\n"
+        f"  実行している Python: {sys.executable}（{sys.version.split()[0]}）\n"
+        f"  読み込みのエラー    : {e}\n"
+        "PyYAML は、上の「実行している Python」に入れる必要があります。次のどれかで直してください。\n"
+        f"  1. その Python に入れる     : {sys.executable} -m pip install pyyaml\n"
+        "  2. Ubuntu 標準の Python で動かす: sudo apt-get install -y python3-yaml のあと /usr/bin/python3 scripts/<スクリプト名>.py\n"
+        "  3. 専用の venv を作る        : README の「PyYAML を読み込めないと表示される」を参照"
+    )
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_DIR = ROOT / "config"

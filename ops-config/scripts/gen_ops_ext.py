@@ -17,9 +17,7 @@ import argparse
 import sys
 from pathlib import Path
 
-import yaml
-
-from opslib import OpsDefinitions
+from opslib import OpsDefinitions, yaml
 
 HEADER = """\
 # gitlab-custom（改造版 GitLab）の設定ファイル
